@@ -11,6 +11,9 @@ const GOOD_TYPES = new Set(["Common Stock", "ETP", "Fund", "Depositary Receipt"]
 const SUFFIX_CURRENCY: Record<string, string> = {
   L: "GBP", DE: "EUR", F: "EUR", BE: "EUR",
   PA: "EUR", AS: "EUR", MI: "EUR", CO: "DKK",
+  SW: "CHF", VX: "CHF", MC: "EUR", LS: "EUR",
+  BR: "EUR", VI: "EUR", HE: "EUR", IR: "EUR",
+  ST: "SEK", OL: "NOK", WA: "PLN",
   T: "JPY", TO: "CAD", HK: "HKD",
 };
 
@@ -53,7 +56,9 @@ async function profile_currency(ticker: string, apiKey: string): Promise<string 
     const resp = await fetch(url);
     respThrow(resp);
     const data = await resp.json();
-    const currency = typeof data.currency === "string" ? data.currency.trim().toUpperCase() : "";
+    const raw = typeof data.currency === "string" ? data.currency.trim() : "";
+    if (raw === "GBp" || raw.toUpperCase() === "GBX") return "GBX";
+    const currency = raw.toUpperCase();
     return /^[A-Z]{3}$/.test(currency) ? currency : null;
   } catch {
     return null;
@@ -66,10 +71,16 @@ export async function fetch_price(ticker: string, apiKey: string): Promise<Quote
   respThrow(resp);
   const data = await resp.json();
   if (!("c" in data)) throw new Error(`no quote for ${ticker}`);
-  const price = finiteScalar(data.c);
-  if (price === null || price < 0) throw new Error(`invalid quote for ${ticker}`);
+  const rawPrice = finiteScalar(data.c);
+  if (rawPrice === null || rawPrice <= 0) throw new Error(`invalid quote for ${ticker}`);
+  const parts = ticker.split(".");
+  const suffix = parts.length > 1 ? parts[parts.length - 1].toUpperCase() : "";
   const inferred = inferCurrency(ticker);
-  const currency = inferred !== "USD" ? inferred : ((await profile_currency(ticker, apiKey)) ?? inferred);
+  const resolved = inferred === "USD" || suffix === "L"
+    ? ((await profile_currency(ticker, apiKey)) ?? inferred)
+    : inferred;
+  const price = resolved === "GBX" ? rawPrice / 100 : rawPrice;
+  const currency = resolved === "GBX" ? "GBP" : resolved;
   const quotedAt = Number(data.t) * 1000;
   return { price, currency, quoted_at: Number.isFinite(quotedAt) && quotedAt > 0 && quotedAt <= Date.now()
     ? new Date(quotedAt).toISOString() : new Date().toISOString() };
@@ -107,6 +118,7 @@ export async function refresh_prices(
   const prices: Record<string, { price: number; source: string; quoted_at?: string }> = {};
   const tickers: Record<string, string> = {};
   const skipped: Array<Record<string, any>> = [];
+  const fxCache = new Map<string, number>();
   let lastCall = 0;
 
   for (const p of positions) {
@@ -126,7 +138,12 @@ export async function refresh_prices(
         continue;
       }
       const { price: native, currency, quoted_at } = await fetch_price(ticker, apiKey);
-      const price = await to_eur(native, currency);
+      let rate = fxCache.get(currency);
+      if (rate === undefined) {
+        rate = await fx_rate(currency);
+        fxCache.set(currency, rate);
+      }
+      const price = native * rate;
       if (!Number.isFinite(price) || price < 0) throw new Error(`invalid converted quote for ${ticker}`);
       // Very large finite values already have less precision than a micro-euro;
       // avoid overflowing merely while applying the normal quote precision.

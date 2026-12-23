@@ -32,7 +32,7 @@ test("signed refunded charges retained and zero operations count in win-rate den
  assert.equal(a.daily[0].operations,2);
 });
 test("unknown cost and subsequent legacy cover remain excluded",()=>{
- const r=rows([{tx_type:"SELL",symbol:"X",shares:1,amount:110},{tx_type:"BUY",symbol:"X",shares:1,amount:-100}]);
+ const r=rows([{datetime:"2026-01-01",tx_type:"SELL",symbol:"X",shares:1,amount:110},{datetime:"2026-01-02",tx_type:"BUY",symbol:"X",shares:1,amount:-100}]);
  const a=analyze(r);assert.equal(a.metrics.valid_operations,0);assert.equal(a.metrics.incomplete_operations,2);assert.equal(a.metrics.win_rate,null);assert.equal(a.metrics.net_result,0);
  assert.equal(a.realizations[0].net_result,null);
 });
@@ -76,7 +76,8 @@ test("known complete FIFO reconciles across event, daily, period and legacy acco
 });
 test("unknown disposal preserves full documented revenue and known matched subtotal",()=>{
  const r=rows([{tx_type:"BUY",symbol:"X",shares:1,amount:-100},{tx_type:"SELL",symbol:"X",shares:2,amount:220,fee:2}]);
- const e=run_engine(r).realization_events![0];assert.equal(e.gross_proceeds,220);assert.equal(e.gross_cost,100);assert.equal(e.net_result,null);assert.equal(e.known_net_result,8);assert.equal(e.unmatched_shares,1);
+ // Proportional fee deferral (C3): €1 of the €2 sell fee belongs to the matched long share; €1 defers to the short.
+ const e=run_engine(r).realization_events![0];assert.equal(e.gross_proceeds,220);assert.equal(e.gross_cost,100);assert.equal(e.gross_result,null);assert.equal(e.net_result,null);assert.equal(e.known_net_result,9);assert.equal(e.unmatched_shares,1);
 });
 test("redemption after documented extinction recognizes subsequent settlement once",()=>{
  const r=rows([{tx_type:"BUY",symbol:"X",shares:1,amount:-100,knocked:true},{tx_type:"TILG",symbol:"X",amount:5,fee:1}]);

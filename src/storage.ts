@@ -3,7 +3,7 @@
  * generation. Recovery ignores truncated/invalid manifests or generations. Adapter
  * read must report I/O errors rather than confusing them with a missing file.
  */
-export interface StorageAdapter { read(name: string): Promise<string | null>; write(name: string, text: string): Promise<void>; }
+export interface StorageAdapter { read(name: string): Promise<string | null>; write(name: string, text: string): Promise<void>; remove?(name: string): Promise<void>; }
 interface Manifest { format: "klarwert-manifest"; version: 1; sequence: number; generation: string; checksum: string; previous: { generation: string; checksum: string } | null; }
 export interface RevisionStore<T> {
   load(): Promise<T | null>;
@@ -71,6 +71,13 @@ export function createRevisionStore<T>(adapter: StorageAdapter, validate: (value
       // when the adapter still accepts writes. A torn manifest is ignored on load.
       try { await adapter.write(name, previousSlot ?? ""); } catch { /* other slot remains recoverable */ }
       throw error;
+    }
+    if (adapter.remove) {
+      const oldManifest = parseManifest(previousSlot);
+      const stale = oldManifest?.generation;
+      if (stale && stale !== manifest.generation && stale !== manifest.previous?.generation) {
+        try { await adapter.remove(stale); } catch { /* best-effort GC; committed manifests remain valid */ }
+      }
     }
     return copy(validated);
   }

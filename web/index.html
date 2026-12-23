@@ -240,12 +240,13 @@
       <th data-sort="isin">ISIN</th>
       <th data-sort="asset_class">Asset Class</th>
       <th data-sort="status">Status</th>
-      <th data-sort="total_invested" class="num">Invested</th>
+      <th data-sort="total_invested" class="num">Purchases</th>
       <th data-sort="total_realized_pl" class="num">Realized P&amp;L</th>
       <th data-sort="total_dividends" class="num">Dividends</th>
       <th data-sort="total_dividend_tax" class="num">Div. WHT</th>
-      <th data-sort="yield_on_cost" class="num">Yield %</th>
+      <th data-sort="yield_on_cost" class="num">Cum. Div / Cost</th>
       <th data-sort="total_fees" class="num">Fees</th>
+      <th data-sort="total_trade_tax" class="num">Trade Taxes</th>
       <th data-sort="total_trades" class="num">Trades</th>
     </tr></thead>
     <tbody></tbody>
@@ -271,7 +272,7 @@
   <h2>Derivatives by Underlying Asset &middot; full history</h2>
   <p>Grouped automatically by the underlying asset in the statement description, falling back to the product name when unavailable. Manual associations take priority. Ranked by realized P&amp;L in EUR, including sales, redemptions and knock-outs, after fees and taxes. Open-position gains are excluded.</p>
   <div class="table-wrapper"><table id="derivative-underlyings-table">
-    <thead><tr><th data-sort="underlying">Underlying asset</th><th data-sort="products" class="num">Products</th><th data-sort="total_invested" class="num">Invested</th><th data-sort="total_realized_pl" class="num">Realized P&amp;L</th></tr></thead><tbody></tbody>
+    <thead><tr><th data-sort="underlying">Underlying asset</th><th data-sort="products" class="num">Products</th><th data-sort="total_invested" class="num">Purchases</th><th data-sort="total_realized_pl" class="num">Realized P&amp;L</th></tr></thead><tbody></tbody>
   </table></div>
   <details><summary>Assign underlying assets</summary>
     <div id="derivative-underlying-mapping"></div>
@@ -409,8 +410,48 @@
   <input type="number" id="tax-year" min="2000" max="2100" step="1">
   <button id="tax-report-btn" onclick="window.loadTaxReport()">Load</button>
    <button id="tax-csv-btn" onclick="window.downloadTaxCsv()" disabled>Download CSV</button>
+   <button id="tax-cirs-csv-btn" onclick="window.downloadCirsCsv()" disabled>Download Anexo J CSV</button>
    <span id="tax-status" role="status" aria-live="polite"></span>
 </div>
+<p class="metric-note">Portuguese CIRS / Anexo J summary: strict FIFO per ISIN, Category G (capital gains) ring-fenced from Category E (dividends/interest), 5-year loss carryforward (Art. 55.º n.º 1 d), requires <em>englobamento</em>), short-term &lt;365d flag (Art. 72.º n.º 14), and Saveback excluded from taxable income on receipt (paid ETF cost basis retained). Disposal <strong>Taxes</strong> lists transaction levies (e.g., stamp duty / FTT) deducted in <strong>Gain</strong>.</p>
+<div id="tax-cirs-notes" class="metric-note"></div>
+<div class="table-wrapper">
+<table id="tax-cirs-buckets-table">
+<thead><tr>
+<th>Bucket</th>
+<th>Anexo J</th>
+<th class="num">Lots</th>
+<th class="num">Proceeds</th>
+<th class="num">Cost Basis</th>
+<th class="num">Fees</th>
+<th class="num">Taxes</th>
+<th class="num">Net Gain/Loss</th>
+</tr></thead>
+<tbody></tbody>
+</table>
+</div>
+<details id="tax-cirs-lots-details"><summary>Anexo J Quadro 9.2A &mdash; Lot-Level FIFO Detail</summary>
+<div class="table-wrapper">
+<table id="tax-cirs-lots-table">
+<thead><tr>
+<th>Code</th>
+<th>Disposal</th>
+<th>Acquired</th>
+<th class="num">Days</th>
+<th>Term</th>
+<th>Name</th>
+<th>ISIN</th>
+<th class="num">Shares</th>
+<th class="num">Proceeds</th>
+<th class="num">Cost Basis</th>
+<th class="num">Fees</th>
+<th class="num">Taxes</th>
+<th class="num">Gain</th>
+</tr></thead>
+<tbody></tbody>
+</table>
+</div>
+</details>
 <div class="table-wrapper">
 <table id="tax-disposals-table">
 <thead><tr>
@@ -421,6 +462,7 @@
 <th data-sort="proceeds" class="num">Proceeds</th>
 <th data-sort="cost_basis" class="num">Cost Basis</th>
 <th data-sort="fees" class="num">Fees</th>
+<th data-sort="taxes" class="num">Taxes</th>
 <th data-sort="gain" class="num">Gain</th>
 <th data-sort="acquired">Acquired</th>
 </tr></thead>
@@ -429,7 +471,7 @@
 </div>
 <div class="table-wrapper">
 <table id="tax-income-table">
-<thead><tr><th>Type</th><th class="num">Gross</th><th class="num">WHT</th><th class="num">Fees</th><th class="num">Net</th></tr></thead>
+<thead><tr><th>Type</th><th>Tax Status</th><th class="num">Gross</th><th class="num">WHT</th><th class="num">Fees</th><th class="num">Net</th></tr></thead>
 <tbody></tbody>
 </table>
 </div>

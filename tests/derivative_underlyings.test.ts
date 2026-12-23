@@ -12,6 +12,8 @@ test("description extraction handles product prefixes, embedded commas and missi
   }
   assert.equal(underlyingFromDescription("Sell trade ISIN Turbo auf ASML HOLDING    EO -,09, quantity: 10"), "ASML HOLDING EO -,09");
   assert.equal(underlyingFromDescription("Buy trade ISIN Turbo auf\nGold, quantity: 1"), "Gold");
+  assert.equal(underlyingFromDescription("Buy trade DE000FD8VLN8 Best Turbo auf Silber, quantity: 100"), "Silver");
+  assert.equal(underlyingFromDescription("Buy trade DE000BD03BG6 Faktor Optionsschein auf Silver, quantity: 910"), "Silver");
   for (const description of ["", "MIGRATION ISIN", "Warrant Exercise for ISIN ISIN"]) assert.equal(underlyingFromDescription(description), "");
 });
 

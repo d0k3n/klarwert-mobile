@@ -33,10 +33,34 @@ class Element {
 function report(name = 'Synthetic; "Fund"\nsecond line') {
   return {
     year: 2025,
-    disposals: [{ date: "2025-02-01", name, isin: "ISIN", shares: 1, proceeds: 200, cost_basis: 100, fees: 1, gain: 99, acquired: "2025-01-01" }],
+    disposals: [{ date: "2025-02-01", name, isin: "ISIN", shares: 1, proceeds: 200, cost_basis: 100, fees: 1, taxes: 0, gain: 99, acquired: "2025-01-01" }],
+    disposal_totals: { proceeds: 200, cost_basis: 100, fees: 1, taxes: 0, gain: 99 },
     dividend_totals: { gross: 100, wht: 15, fees: 2, net: 83 },
     interest: 50, interest_totals: { gross: 50, wht: 10, fees: 1, net: 39 },
     saveback: 10, saveback_totals: { gross: 10, wht: 0, fees: 1, net: 9 },
+    cirs: {
+      quadro_9_2a: [{ code: "G01", quadro: "9.2A", asset_class: "STOCK", isin: "ISIN", name, shares: 1, acquisition_date: "2025-01-01", disposal_date: "2025-02-01", holding_days: 31, short_term: true, exclusion_rate: 0, proceeds: 200, cost_basis: 100, fees: 1, taxes: 0, gain: 99 }],
+      quadro_9_2b_lots: [],
+      quadro_9_2b: [{ code: "G31", label: "Warrants & Knock-Outs (G31)", operations: 1, lots: 1, proceeds: 50, cost_basis: 80, fees: 1, taxes: 0, gain: -31, short_term_gain: -31, long_term_gain: 0 }],
+      buckets: {
+        category_g: {
+          by_code: [{ code: "G01", quadro: "9.2A", label: "Stocks (G01)", lots: 1, proceeds: 200, cost_basis: 100, fees: 1, taxes: 0, gain: 99 }],
+          short_term_securities: { lots: 1, gain: 99, mandatory_englobamento_eligible: true },
+          long_term_securities: { lots: 0, gain: 0 },
+          derivatives: { lots: 0, gain: 0 },
+          net_balance: 99,
+          loss_carryforward: { prior_losses_available: 0, by_origin_year: [], current_year_loss: 0, carryforward_until_year: null, used_in_year: 0, net_after_carryforward_if_englobado: 99, remaining_carryforward_after_year: 0, requires_englobamento: true },
+        },
+        category_e: {
+          dividends: { code: "E11", gross: 100, wht: 15, fees: 2, net: 83 },
+          interest: { code: "E21", gross: 50, wht: 10, fees: 1, net: 39 },
+          taxable_gross: 150, taxable_wht: 25, taxable_fees: 3, taxable_net: 122, ring_fenced_from_category_g: true,
+        },
+        non_taxable_rewards: {
+          saveback: { gross: 10, wht: 0, fees: 1, net: 9, taxable: false, basis_treatment: "paid_acquisition_cost", matched_buys: 1, unmatched_credits: 0 },
+        },
+      },
+    },
   };
 }
 async function harness() {
@@ -156,15 +180,67 @@ test("tax CSV escapes text cells and exports exact income fees and net amounts",
   await h.window.loadTaxReport(); await h.window.downloadTaxCsv();
   assert.equal(h.exported[0].name, "tax_report_2025.csv");
   const records = parseSemicolonCSV(h.exported[0].text);
-  assert.equal(records[0].length, 9); assert.equal(records[1].length, 9);
+  assert.equal(records[0].length, 10); assert.equal(records[1].length, 10);
+  assert.deepEqual(records[0], ["date", "name", "isin", "shares", "proceeds", "cost_basis", "fees", "taxes", "gain", "acquired"]);
   assert.equal(records[1][1], report().disposals[0].name);
-  assert.deepEqual(records[3], ["type", "gross", "wht", "fees", "net"]);
-  assert.deepEqual(records[4], ["dividends", "100", "15", "2", "83"]);
-  assert.deepEqual(records[5], ["interest", "50", "10", "1", "39"]);
-  assert.deepEqual(records[6], ["saveback", "10", "0", "1", "9"]);
+  assert.equal(records[1][7], "0");
+  assert.deepEqual(records[3], ["type", "tax_status", "gross", "wht", "fees", "net"]);
+  assert.deepEqual(records[4], ["dividends", "taxable_cat_e", "100", "15", "2", "83"]);
+  assert.deepEqual(records[5], ["interest", "taxable_cat_e", "50", "10", "1", "39"]);
+  assert.deepEqual(records[6], ["saveback", "non_taxable_cashback", "10", "0", "1", "9"]);
   const incomeRows = h.node("tax-income-table").querySelector("tbody").children;
   assert.ok(incomeRows[0].innerHTML.includes((83).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
   assert.ok(incomeRows[1].innerHTML.includes((39).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
+  assert.ok(incomeRows[2].innerHTML.includes("Taxable Cat. E Total"));
+  assert.ok(incomeRows[3].innerHTML.includes("Non-taxable cashback"));
+});
+
+test("CIRS Anexo J CSV exports Quadro 9.2A, 9.2B, carryforward and non-taxable Saveback, and clears on invalidation", async () => {
+  const h = await harness();
+  await h.window.loadTaxReport();
+  assert.equal(h.node("tax-cirs-csv-btn").disabled, false);
+  assert.equal(h.node("tax-cirs-buckets-table").querySelector("tbody").children.length, 2);
+  assert.equal(h.node("tax-cirs-lots-table").querySelector("tbody").children.length, 1);
+  await h.window.downloadCirsCsv();
+  assert.equal(h.exported[0].name, "anexo_j_cirs_2025.csv");
+  const text = h.exported[0].text;
+  assert.ok(text.includes("Anexo J Quadro 9.2A (Strict FIFO Lots)"));
+  assert.ok(text.includes("Anexo J Quadro 9.2B (Derivatives & Warrants Summary)"));
+  assert.ok(text.includes("G31;Warrants & Knock-Outs (G31);1;1;50;80;1;0;-31"));
+  assert.ok(text.includes("Category G Loss Carryforward"));
+  assert.ok(text.includes("NONE;saveback;non_taxable_cashback;10;0;1;9"));
+  h.node("tax-year").value = "2026";
+  await h.node("tax-year").dispatch("input");
+  assert.equal(h.node("tax-cirs-csv-btn").disabled, true);
+  assert.equal(h.node("tax-cirs-buckets-table").querySelector("tbody").children.length, 0);
+  assert.equal(h.node("tax-cirs-lots-table").querySelector("tbody").children.length, 0);
+});
+
+test("tax CSV neutralizes spreadsheet formula injection in text fields", async () => {
+  const h = await harness();
+  h.responder = async (url: string) => url.includes("tax_report") ? report("=HYPERLINK(\"evil\")") : {};
+  await h.window.loadTaxReport(); await h.window.downloadTaxCsv();
+  const records = parseSemicolonCSV(h.exported[0].text);
+  assert.equal(records[1][1], "'=HYPERLINK(\"evil\")");
+});
+
+test("grouped open positions preserve unavailable totals when any quote is missing", async () => {
+  const h = await harness();
+  const grouped = h.context.groupData(
+    [
+      { asset_class: "STOCK", total_cost: 100, market_value: 120, unrealized_pl: 20, weight: 0.5, shares: 1, average_cost: 100, market_price: 120 },
+      { asset_class: "STOCK", total_cost: 100, market_value: null, unrealized_pl: null, weight: 0.5, shares: 2, average_cost: 50, market_price: null },
+    ],
+    "asset_class",
+    ["total_cost", "market_value", "unrealized_pl", "weight"],
+    ["shares", "average_cost", "market_price"],
+    ["market_value", "unrealized_pl"],
+  );
+  assert.equal(grouped.rows[0].total_cost, 200);
+  assert.equal(grouped.rows[0].market_value, null);
+  assert.equal(grouped.rows[0].unrealized_pl, null);
+  assert.equal(grouped.totals.market_value, null);
+  assert.equal(grouped.rows[0].shares, null);
 });
 
 test("invalid price inputs never call the price API and errors from valid writes remain visible", async () => {

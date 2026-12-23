@@ -26,9 +26,13 @@ const PRECISION_TABLE = new Map<number, number>([
  * boundaries, handled by test tolerances).
  */
 export function roundTo(val: number, decimals: number): number {
+  if (!Number.isFinite(val) || val === 0) return val === 0 ? 0 : val;
   const f = PRECISION_TABLE.get(decimals) ?? 10 ** decimals;
-  const scaled = (val + Number.EPSILON) * f;
-  return Number.isFinite(scaled) ? Math.round(scaled) / f : val;
+  const sign = val < 0 ? -1 : 1;
+  const scaled = Math.abs(val) * f;
+  if (!Number.isFinite(scaled)) return val;
+  const rounded = Math.round(scaled * (1 + Number.EPSILON)) / f;
+  return rounded === 0 ? 0 : sign * rounded;
 }
 
 export function fmtYM(d: Date): string {

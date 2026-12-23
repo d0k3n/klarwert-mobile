@@ -86,8 +86,9 @@ const TABLE_CONFIGS = {
   'open-positions-table': {
     groupColumns: ['asset_class'],
     groupLabels: { asset_class: 'Asset Class' },
-    numericFields: ['shares', 'total_cost', 'market_value', 'unrealized_pl', 'weight'],
-    averageFields: ['average_cost', 'market_price'],
+    numericFields: ['total_cost', 'market_value', 'unrealized_pl', 'weight'],
+    nullableFields: ['market_value', 'unrealized_pl'],
+    averageFields: ['shares', 'average_cost', 'market_price'],
   },
   'closed-positions-table': {
     groupColumns: ['asset_class'],
@@ -97,7 +98,7 @@ const TABLE_CONFIGS = {
   'product-results-table': {
     groupColumns: ['asset_class', 'status'],
     groupLabels: { asset_class: 'Asset Class', status: 'Status' },
-    numericFields: ['total_invested', 'total_realized_pl', 'total_dividends', 'total_dividend_tax', 'total_fees', 'total_trades'],
+    numericFields: ['total_invested', 'total_realized_pl', 'total_dividends', 'total_dividend_tax', 'total_fees', 'total_trade_tax', 'total_trades'],
     averageFields: ['yield_on_cost'],
   },
   'derivative-executions-table': {
@@ -284,7 +285,8 @@ function bindSupportButton(id, key) {
   await loadAllData();
 })();
 
-function groupData(data, groupBy, numericFields, averageFields) {
+function groupData(data, groupBy, numericFields, averageFields, nullableFields) {
+  const nullable = new Set(nullableFields || []);
   const groups = {};
   data.forEach(row => {
     let key;
@@ -307,27 +309,18 @@ function groupData(data, groupBy, numericFields, averageFields) {
     const items = groups[key];
     const grp = {};
     numericFields.forEach(f => {
-      grp[f] = items.reduce((acc, r) => acc + (r[f] || 0), 0);
-      totals[f] += grp[f];
+      if (nullable.has(f) && items.some(r => r[f] == null)) {
+        grp[f] = null;
+        totals[f] = null;
+      } else {
+        grp[f] = items.reduce((acc, r) => acc + (r[f] || 0), 0);
+        if (totals[f] !== null) totals[f] += grp[f];
+      }
     });
     if (averageFields) {
       averageFields.forEach(f => {
-        if (f === 'average_cost') {
-          const tc = items.reduce((acc, r) => acc + (r.total_cost || 0), 0);
-          const sh = items.reduce((acc, r) => acc + (r.shares || 0), 0);
-          grp[f] = sh > 0 ? tc / sh : 0;
-        } else if (f === 'market_price') {
-          const priced = items.filter(r => r.market_price != null);
-          const val = priced.reduce((acc, r) => acc + ((r.shares || 0) * r.market_price), 0);
-          const sh = priced.reduce((acc, r) => acc + (r.shares || 0), 0);
-          grp[f] = sh > 0 ? val / sh : null;
-        } else if (f === 'yield_on_cost') {
-          const net = items.reduce((acc, r) => acc + (r.total_dividends_net || 0), 0);
-          const cost = items.reduce((acc, r) => acc + (r.total_cost || 0), 0);
-          grp[f] = cost > 0 ? Math.round(100 * net / cost * 100) / 100 : null;
-        } else {
-          grp[f] = items.reduce((acc, r) => acc + (r[f] || 0), 0);
-        }
+        // Cross-security unit quantities, per-share prices and cost yields are not meaningful when grouped.
+        grp[f] = null;
       });
     }
     grp._groupKey = key;
@@ -393,7 +386,7 @@ function formatVal(key, val) {
   if (typeof val !== 'number') return val ?? '';
   if (key === 'weight') return `${(val * 100).toFixed(1)}%`;
   if (key === 'yield_on_cost') return val == null ? '' : `${val.toFixed(2)}%`;
-   if (key === 'average_cost' || key.endsWith('_cost') || key === 'total_realized_pl' || key === 'total_invested' || key === 'total_dividends' || key === 'total_dividend_tax' || key === 'total_dividends_net' || key === 'total_fees' || key === 'fees' || key === 'amount' || key === 'price' || key === 'ko_total' || key === 'warrant_return' || key === 'net_result' || key === 'proceeds' || key === 'cost_basis' || key === 'pl' || key === 'market_value' || key === 'unrealized_pl' || key === 'market_price' || key === 'gross' || key === 'wht' || key === 'net') {
+   if (key === 'average_cost' || key.endsWith('_cost') || key === 'total_realized_pl' || key === 'total_invested' || key === 'total_dividends' || key === 'total_dividend_tax' || key === 'total_dividends_net' || key === 'total_fees' || key === 'fees' || key === 'taxes' || key === 'total_trade_tax' || key === 'amount' || key === 'price' || key === 'ko_total' || key === 'warrant_return' || key === 'net_result' || key === 'proceeds' || key === 'cost_basis' || key === 'pl' || key === 'market_value' || key === 'unrealized_pl' || key === 'market_price' || key === 'gross' || key === 'wht' || key === 'net') {
     return `\u20AC${val.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
   }
   if (key === 'shares' || key === 'total_shares_sold') {
@@ -417,14 +410,17 @@ coverageCls = pct >= 100 ? "positive" : "negative";
 
 const cards = [
 { label: "Expenses covered by P/L", value: coverage, fmt: v => v, cls: () => coverageCls },
-{ label: "Total Invested", value: s.total_invested, fmt: v => `\u20AC${v.toLocaleString()}` },
+{ label: "Net Trade Outflow", value: s.total_invested, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
 { label: "Realized P&L", value: pl, fmt: v => `\u20AC${v.toLocaleString()}`, cls: (v) => v >= 0 ? "positive" : "negative" },
-{ label: "Dividends", value: s.total_dividends, fmt: v => `\u20AC${v.toLocaleString()}` },
-{ label: "Dividend WHT", value: s.total_dividend_tax, fmt: v => `\u20AC${v.toLocaleString()}` },
-{ label: "Interest", value: s.total_interest, fmt: v => `\u20AC${v.toLocaleString()}` },
-{ label: "Fees", value: s.total_fees, fmt: v => `\u20AC${v.toLocaleString()}` },
-{ label: "Card Spending", value: s.total_card_spending, fmt: v => `\u20AC${v.toLocaleString()}` },
-{ label: "Net Deposits", value: s.net_deposits, fmt: v => `\u20AC${v.toLocaleString()}` },
+{ label: "Open Cost Basis", value: s.reconciliation?.open_positions_cost ?? 0, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Dividends (net)", value: s.total_dividends_net ?? s.total_dividends, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Dividend WHT", value: s.total_dividend_tax, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Interest (net)", value: s.total_interest_net ?? s.total_interest, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Saveback", value: s.total_saveback_net ?? s.total_saveback ?? 0, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Fees", value: s.total_fees, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Trade Taxes", value: s.total_trade_tax ?? 0, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Card Spending", value: s.total_card_spending, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
+{ label: "Net Deposits", value: s.net_deposits, fmt: v => `\u20AC${(v || 0).toLocaleString()}` },
 ];
 const container = document.getElementById("summary-cards");
 cards.forEach(c => {
@@ -483,19 +479,23 @@ tbody.innerHTML = "";
 if (!s.reconciliation) return;
 const r = s.reconciliation;
 const eur = v => `\u20AC${(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+const sourcesTotal = (r.net_deposits || 0) + (r.income || 0) + (r.realized_pl || 0);
+const usesTotal = (r.cash_balance || 0) + (r.open_positions_cost || 0) + (r.card_spending || 0) + (r.fees || 0);
 const rows = [
-  ["Net deposits", r.net_deposits],
-  ["Income (dividends net, interest, saveback)", r.income],
-  ["Realized P&L", r.realized_pl],
-  ["Cash balance", r.cash_balance],
-  ["Open positions at cost", r.open_positions_cost],
-  ["Card spending", r.card_spending],
-  ["Standalone fees", r.fees],
-  ["Unreconciled difference", r.difference],
+  ["Source: Net deposits", r.net_deposits, false],
+  ["Source: Income (dividends net, interest, saveback)", r.income, false],
+  ["Source: Realized P&L", r.realized_pl, false],
+  ["Total Sources", sourcesTotal, true],
+  ["Use: Cash balance (derived)", r.cash_balance, false],
+  ["Use: Open positions at cost", r.open_positions_cost, false],
+  ["Use: Card spending", r.card_spending, false],
+  ["Use: Standalone fees", r.fees, false],
+  ["Total Uses", usesTotal, true],
+  ["Unreconciled difference", r.difference, true],
 ];
-rows.forEach(([label, val], i) => {
+rows.forEach(([label, val, isTotal]) => {
   const tr = document.createElement("tr");
-  if (i === rows.length - 1) tr.className = "total-row";
+  if (isTotal) tr.className = "total-row";
   tr.innerHTML = `<td>${label}</td><td class="num">${eur(val)}</td>`;
   tbody.appendChild(tr);
 });
@@ -523,7 +523,7 @@ tbody.innerHTML = "";
 const cols = thead.querySelectorAll("th");
 
 if (groupBy) {
-const result = groupData(sorted, groupBy, groupConfig.numericFields, groupConfig.averageFields);
+const result = groupData(sorted, groupBy, groupConfig.numericFields, groupConfig.averageFields, groupConfig.nullableFields);
 
 let groupRows = result.rows;
 if (currentSort) {
@@ -553,7 +553,7 @@ td.style.fontWeight = "600";
 td.textContent = grp._groupKey;
 td.style.fontWeight = "600";
 } else if ((groupConfig.numericFields || []).includes(key) || (groupConfig.averageFields || []).includes(key)) {
-td.textContent = formatVal(key, grp[key] != null ? grp[key] : '—');
+td.textContent = formatVal(key, grp[key] != null ? grp[key] : ((groupConfig.nullableFields || []).includes(key) ? 'N/A' : '—'));
 td.className = "num";
 } else {
 td.textContent = '—';
@@ -576,7 +576,7 @@ td.style.fontWeight = "700";
 td.textContent = 'Total';
 td.style.fontWeight = "700";
 } else if ((groupConfig.numericFields || []).includes(key)) {
-td.textContent = formatVal(key, result.totals[key]);
+td.textContent = result.totals[key] != null ? formatVal(key, result.totals[key]) : 'N/A';
 td.className = "num";
 } else if ((groupConfig.averageFields || []).includes(key)) {
 td.textContent = '—';
@@ -603,8 +603,12 @@ if (typeof val === "number") {
 td.textContent = formatVal(key, val);
 } else if (key === 'reconciled') {
 td.textContent = val ? '\u2713' : '\u2717';
+} else if (key === 'sell_datetime' && row.sell_date) {
+td.textContent = row.sell_date;
+} else if (key === 'lot_datetime' && row.lot_date) {
+td.textContent = row.lot_date;
 } else if (key.endsWith('datetime') && val) {
-td.textContent = new Date(val).toLocaleDateString();
+td.textContent = row.date || String(val).slice(0, 10);
 } else {
 td.textContent = val || "";
 }
@@ -744,7 +748,7 @@ return;
 filtered.forEach(t => {
 const tr = document.createElement("tr");
 tr.innerHTML = `
-<td>${new Date(t.datetime).toLocaleDateString()}</td>
+<td>${t.date || String(t.datetime || "").slice(0, 10)}</td>
 <td>${t.type}</td>
 <td>${t.name || ""}</td>
 <td>${t.symbol || ""}</td>
@@ -1557,16 +1561,21 @@ function invalidateTaxReport() {
   taxReportGeneration += 1;
   const button = document.getElementById("tax-csv-btn");
   if (button) button.disabled = true;
-  for (const id of ["tax-disposals-table", "tax-income-table"]) {
+  const cirsButton = document.getElementById("tax-cirs-csv-btn");
+  if (cirsButton) cirsButton.disabled = true;
+  for (const id of ["tax-disposals-table", "tax-income-table", "tax-cirs-buckets-table", "tax-cirs-lots-table"]) {
     const tbody = document.querySelector(`#${id} tbody`);
     if (tbody) tbody.innerHTML = "";
   }
+  const notes = document.getElementById("tax-cirs-notes");
+  if (notes) notes.innerHTML = "";
   const status = document.getElementById("tax-status");
   if (status) status.textContent = "Load a report for the current portfolio before exporting.";
 }
 
 function csvCell(value) {
-  const text = value == null ? "" : String(value);
+  let text = value == null ? "" : String(value);
+  if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = "'" + text;
   return /[;"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
@@ -1575,10 +1584,17 @@ function taxIncomeRows(report) {
   const interest = report.interest_totals || { gross: report.interest, wht: 0, fees: 0, net: report.interest };
   const saveback = report.saveback_totals || { gross: report.saveback, wht: 0, fees: 0, net: report.saveback };
   return [
-    ["Dividends", dividends.gross, dividends.wht, dividends.fees || 0, dividends.net],
-    ["Interest", interest.gross, interest.wht, interest.fees, interest.net],
-    ["Saveback", saveback.gross, saveback.wht, saveback.fees, saveback.net],
+    ["Dividends", "taxable_cat_e", dividends.gross, dividends.wht, dividends.fees || 0, dividends.net],
+    ["Interest", "taxable_cat_e", interest.gross, interest.wht, interest.fees, interest.net],
+    ["Saveback", "non_taxable_cashback", saveback.gross, saveback.wht, saveback.fees, saveback.net],
   ];
+}
+
+function appendTextCell(tr, text, cls) {
+  const td = document.createElement("td");
+  if (cls) td.className = cls;
+  td.textContent = text == null ? "" : String(text);
+  tr.appendChild(td);
 }
 
 window.loadTaxReport = async function () {
@@ -1591,17 +1607,121 @@ try {
 const report = await loadJSON(`${BASE}/api/tax_report?year=${yearInput.value}`);
 if (generation !== taxReportGeneration) return;
 lastTaxReport = report;
+const eurCell = v => Number.isFinite(v) ? `\u20AC${v.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : "—";
+const cirs = report.cirs;
+const bucketsBody = document.querySelector("#tax-cirs-buckets-table tbody");
+if (bucketsBody && cirs?.buckets?.category_g) {
+  bucketsBody.innerHTML = "";
+  const catG = cirs.buckets.category_g;
+  (catG.by_code || []).forEach(b => {
+    const tr = document.createElement("tr");
+    appendTextCell(tr, b.label);
+    appendTextCell(tr, `Quadro ${b.quadro}`);
+    appendTextCell(tr, String(b.lots), "num");
+    appendTextCell(tr, eurCell(b.proceeds), "num");
+    appendTextCell(tr, eurCell(b.cost_basis), "num");
+    appendTextCell(tr, eurCell(b.fees), "num");
+    appendTextCell(tr, eurCell(b.taxes), "num");
+    appendTextCell(tr, eurCell(b.gain), "num");
+    bucketsBody.appendChild(tr);
+  });
+  if (report.disposal_totals) {
+    const dt = report.disposal_totals;
+    const tr = document.createElement("tr");
+    tr.className = "total-row";
+    appendTextCell(tr, "Total Category G (Ring-Fenced)");
+    appendTextCell(tr, "Cat. G");
+    appendTextCell(tr, String((catG.by_code || []).reduce((s, b) => s + (b.lots || 0), 0)), "num");
+    appendTextCell(tr, eurCell(dt.proceeds), "num");
+    appendTextCell(tr, eurCell(dt.cost_basis), "num");
+    appendTextCell(tr, eurCell(dt.fees), "num");
+    appendTextCell(tr, eurCell(dt.taxes ?? 0), "num");
+    appendTextCell(tr, eurCell(catG.net_balance), "num");
+    bucketsBody.appendChild(tr);
+  }
+}
+const notesEl = document.getElementById("tax-cirs-notes");
+if (notesEl && cirs?.buckets) {
+  notesEl.innerHTML = "";
+  const parts = [];
+  const st = cirs.buckets.category_g?.short_term_securities;
+  if (st && st.lots > 0) {
+    const msg = `Short-term (<365d) securities (G01/G20): ${st.lots} lot(s), net ${eurCell(st.gain)}` +
+      (st.mandatory_englobamento_eligible ? " — mandatory englobamento if total taxable income reaches top IRS bracket (Art. 72.º n.º 14 CIRS)." : ".");
+    parts.push(msg);
+  }
+  const cf = cirs.buckets.category_g?.loss_carryforward;
+  if (cf) {
+    if (cf.prior_losses_available > 0) {
+      const origins = (cf.by_origin_year || []).map(o => `${o.year}: ${eurCell(o.remaining)} (until ${o.expires_year})`).join(", ");
+      parts.push(`Prior Cat. G losses available (Art. 55.º n.º 1 d), requires englobamento): ${eurCell(cf.prior_losses_available)}${origins ? " [" + origins + "]" : ""}. Used: ${eurCell(cf.used_in_year)}. Net after carryforward (if englobado): ${eurCell(cf.net_after_carryforward_if_englobado)}.`);
+    } else if (cf.current_year_loss > 0) {
+      parts.push(`Current-year Cat. G net loss of ${eurCell(cf.current_year_loss)} may be carried forward until ${cf.carryforward_until_year} only if englobado (Art. 55.º n.º 1 d) CIRS).`);
+    } else {
+      parts.push("5-year Cat. G loss carryforward (Art. 55.º n.º 1 d)): none available.");
+    }
+  }
+  const sb = cirs.buckets.non_taxable_rewards?.saveback;
+  if (sb && sb.gross > 0) {
+    parts.push(`Saveback cashback excluded from taxable Cat. E income: ${eurCell(sb.gross)} (${sb.matched_buys} matched ETF buy(s), paid cost basis retained${sb.unmatched_credits > 0 ? `, ${sb.unmatched_credits} unmatched` : ""}).`);
+  }
+  parts.forEach(text => {
+    const p = document.createElement("p");
+    p.textContent = text;
+    notesEl.appendChild(p);
+  });
+}
+const lotsBody = document.querySelector("#tax-cirs-lots-table tbody");
+if (lotsBody && cirs?.quadro_9_2a) {
+  lotsBody.innerHTML = "";
+  cirs.quadro_9_2a.forEach(l => {
+    const tr = document.createElement("tr");
+    appendTextCell(tr, l.code);
+    appendTextCell(tr, l.disposal_date);
+    appendTextCell(tr, l.acquisition_date);
+    appendTextCell(tr, l.holding_days == null ? "—" : String(l.holding_days), "num");
+    appendTextCell(tr, l.holding_days == null ? "—" : (l.short_term ? "<365d" : ">=365d"));
+    appendTextCell(tr, l.name);
+    appendTextCell(tr, l.isin);
+    appendTextCell(tr, formatVal("shares", l.shares), "num");
+    appendTextCell(tr, eurCell(l.proceeds), "num");
+    appendTextCell(tr, eurCell(l.cost_basis), "num");
+    appendTextCell(tr, eurCell(l.fees), "num");
+    appendTextCell(tr, eurCell(l.taxes), "num");
+    appendTextCell(tr, eurCell(l.gain), "num");
+    lotsBody.appendChild(tr);
+  });
+}
 renderTable("tax-disposals-table", report.disposals, null);
+if (report.disposals?.length && report.disposal_totals) {
+  const dt = report.disposal_totals;
+  const dBody = document.querySelector("#tax-disposals-table tbody");
+  const tr = document.createElement("tr");
+  tr.className = "total-row";
+  tr.innerHTML = `<td>Total</td><td></td><td></td><td></td><td class="num">${eurCell(dt.proceeds)}</td><td class="num">${eurCell(dt.cost_basis)}</td><td class="num">${eurCell(dt.fees)}</td><td class="num">${eurCell(dt.taxes ?? 0)}</td><td class="num">${eurCell(dt.gain)}</td><td></td>`;
+  dBody.appendChild(tr);
+}
 const tbody = document.querySelector("#tax-income-table tbody");
 tbody.innerHTML = "";
 const eur = v => Number.isFinite(v) ? `\u20AC${v.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : "N/A";
-taxIncomeRows(report).forEach(([label, g, w, f, n]) => {
+const incomeRows = taxIncomeRows(report);
+const displayLabel = { taxable_cat_e: "Taxable (Cat. E)", non_taxable_cashback: "Non-taxable cashback" };
+incomeRows.forEach(([label, taxStatus, g, w, f, n]) => {
   const tr = document.createElement("tr");
-  tr.innerHTML = `<td>${label}</td><td class="num">${eur(g)}</td><td class="num">${eur(w)}</td><td class="num">${eur(f)}</td><td class="num">${eur(n)}</td>`;
+  tr.innerHTML = `<td>${label}</td><td>${displayLabel[taxStatus] || taxStatus}</td><td class="num">${eur(g)}</td><td class="num">${eur(w)}</td><td class="num">${eur(f)}</td><td class="num">${eur(n)}</td>`;
   tbody.appendChild(tr);
+  if (label === "Interest" && cirs?.buckets?.category_e) {
+    const ce = cirs.buckets.category_e;
+    const totalTr = document.createElement("tr");
+    totalTr.className = "total-row";
+    totalTr.innerHTML = `<td>Taxable Cat. E Total</td><td>Ring-fenced from Cat. G</td><td class="num">${eur(ce.taxable_gross)}</td><td class="num">${eur(ce.taxable_wht)}</td><td class="num">${eur(ce.taxable_fees)}</td><td class="num">${eur(ce.taxable_net)}</td>`;
+    tbody.appendChild(totalTr);
+  }
 });
 const button = document.getElementById("tax-csv-btn");
 if (button) button.disabled = false;
+const cirsButton = document.getElementById("tax-cirs-csv-btn");
+if (cirsButton) cirsButton.disabled = false;
 if (status) status.textContent = `Report for ${report.year} loaded.`;
 } catch (error) {
   if (generation === taxReportGeneration && status) status.textContent = `Could not load report: ${error.message}`;
@@ -1610,14 +1730,14 @@ if (status) status.textContent = `Report for ${report.year} loaded.`;
 
 window.downloadTaxCsv = async function () {
 if (!lastTaxReport) return;
-const lines = ["date;name;isin;shares;proceeds;cost_basis;fees;gain;acquired"];
+const lines = ["date;name;isin;shares;proceeds;cost_basis;fees;taxes;gain;acquired"];
 lastTaxReport.disposals.forEach(d => {
-  lines.push([d.date, d.name, d.isin, d.shares, d.proceeds, d.cost_basis, d.fees, d.gain, d.acquired].map(csvCell).join(";"));
+  lines.push([d.date, d.name, d.isin, d.shares, d.proceeds, d.cost_basis, d.fees, d.taxes ?? 0, d.gain, d.acquired].map(csvCell).join(";"));
 });
 lines.push("");
-lines.push("type;gross;wht;fees;net");
-taxIncomeRows(lastTaxReport).forEach(([label, ...values]) => {
-  lines.push([label.toLowerCase(), ...values].map(csvCell).join(";"));
+lines.push("type;tax_status;gross;wht;fees;net");
+taxIncomeRows(lastTaxReport).forEach(([label, taxStatus, ...values]) => {
+  lines.push([label.toLowerCase(), taxStatus, ...values].map(csvCell).join(";"));
 });
 const text = lines.join("\r\n");
 const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
@@ -1628,6 +1748,48 @@ if (window.KlarwertNative && window.KlarwertNative.isNative) {
 const a = document.createElement("a");
 a.href = URL.createObjectURL(blob);
 a.download = `tax_report_${lastTaxReport.year}.csv`;
+a.click();
+};
+
+window.downloadCirsCsv = async function () {
+if (!lastTaxReport || !lastTaxReport.cirs) return;
+const cirs = lastTaxReport.cirs;
+const lines = [];
+lines.push("Anexo J Quadro 9.2A (Strict FIFO Lots)");
+lines.push("code;disposal_date;acquisition_date;holding_days;short_term;exclusion_rate;name;isin;shares;proceeds;cost_basis;fees;taxes;gain");
+(cirs.quadro_9_2a || []).forEach(l => {
+  lines.push([l.code, l.disposal_date, l.acquisition_date, l.holding_days ?? "", l.short_term, l.exclusion_rate, l.name, l.isin, l.shares, l.proceeds, l.cost_basis, l.fees, l.taxes, l.gain].map(csvCell).join(";"));
+});
+lines.push("");
+lines.push("Anexo J Quadro 9.2B (Derivatives & Warrants Summary)");
+lines.push("code;label;operations;lots;proceeds;cost_basis;fees;taxes;gain");
+(cirs.quadro_9_2b || []).forEach(r => {
+  lines.push([r.code, r.label, r.operations, r.lots, r.proceeds, r.cost_basis, r.fees, r.taxes, r.gain].map(csvCell).join(";"));
+});
+lines.push("");
+lines.push("Category G Loss Carryforward (Art. 55 n.1 d - Englobamento Required)");
+lines.push("net_balance;prior_losses_available;used_in_year;net_after_carryforward_if_englobado;current_year_loss;carryforward_until_year;remaining_carryforward_after_year");
+const catG = cirs.buckets?.category_g || {};
+const cf = catG.loss_carryforward || {};
+lines.push([catG.net_balance ?? 0, cf.prior_losses_available ?? 0, cf.used_in_year ?? 0, cf.net_after_carryforward_if_englobado ?? 0, cf.current_year_loss ?? 0, cf.carryforward_until_year ?? "", cf.remaining_carryforward_after_year ?? 0].map(csvCell).join(";"));
+lines.push("");
+lines.push("Category E Taxable Income & Non-Taxable Rewards");
+lines.push("code;type;tax_status;gross;wht;fees;net");
+const div = cirs.buckets?.category_e?.dividends || lastTaxReport.dividend_totals;
+const intr = cirs.buckets?.category_e?.interest || lastTaxReport.interest_totals || { gross: lastTaxReport.interest, wht: 0, fees: 0, net: lastTaxReport.interest };
+const sb = cirs.buckets?.non_taxable_rewards?.saveback || lastTaxReport.saveback_totals || { gross: lastTaxReport.saveback, wht: 0, fees: 0, net: lastTaxReport.saveback };
+lines.push(["E11", "dividends", "taxable_cat_e", div.gross, div.wht, div.fees ?? 0, div.net].map(csvCell).join(";"));
+lines.push(["E21", "interest", "taxable_cat_e", intr.gross, intr.wht, intr.fees ?? 0, intr.net].map(csvCell).join(";"));
+lines.push(["NONE", "saveback", "non_taxable_cashback", sb.gross, sb.wht, sb.fees ?? 0, sb.net].map(csvCell).join(";"));
+const text = lines.join("\r\n");
+const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+if (window.KlarwertNative && window.KlarwertNative.isNative) {
+  await window.KlarwertNative.shareFile(`anexo_j_cirs_${lastTaxReport.year}.csv`, text);
+  return;
+}
+const a = document.createElement("a");
+a.href = URL.createObjectURL(blob);
+a.download = `anexo_j_cirs_${lastTaxReport.year}.csv`;
 a.click();
 };
 

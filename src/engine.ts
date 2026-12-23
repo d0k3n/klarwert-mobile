@@ -5,10 +5,13 @@ interface Lot {
   id: number;
   buy_key?: string;
   disposal_fees?: number;
+  disposal_fee?: number;
+  disposal_tax?: number;
   shares: number;
   price: number;
   total_cost: number;
   datetime: Date | null;
+  date?: string;
 }
 
 const MCC_CATEGORIES: Record<string, string> = {
@@ -24,7 +27,22 @@ const MCC_CATEGORIES: Record<string, string> = {
   "7832": "Cinema", "7941": "Sports", "7922": "Events",
   "5944": "Jewelry", "5999": "Misc Shopping", "5947": "Gifts",
   "7011": "Hotels", "3000": "Travel", "4511": "Travel",
+  "8211": "Education", "8220": "Education",
+  "8062": "Healthcare", "8099": "Healthcare",
+  "5122": "Pharmacy",
+  "5137": "Clothing", "5691": "Clothing",
+  "5712": "Home & Garden", "5719": "Home & Garden",
+  "5722": "Electronics",
+  "5941": "Sports", "5943": "Office & Stationery",
+  "5511": "Auto & Vehicles", "7523": "Transport",
+  "4816": "Digital Goods", "5816": "Digital Goods",
+  "5968": "Streaming & TV",
 };
+
+function cardMerchantName(row: Row): string {
+  const name = String(row.name ?? "").trim();
+  return name || String(row.description ?? "").trim();
+}
 
 function emptyProduct(isin: string, name: string, assetClass: string): Product {
   return {
@@ -38,12 +56,13 @@ function emptyProduct(isin: string, name: string, assetClass: string): Product {
     total_dividend_tax: 0,
     total_dividends_net: 0,
     total_fees: 0,
+    total_trade_tax: 0,
     total_trades: 0,
   };
 }
 
-function emptyClosed(isin: string, name: string): ClosedPosition {
-  return { isin, name, total_realized_pl: 0, closed_lots: 0, total_shares_sold: 0 };
+function emptyClosed(isin: string, name: string, assetClass?: string): ClosedPosition {
+  return { isin, name, asset_class: assetClass, total_realized_pl: 0, closed_lots: 0, total_shares_sold: 0 };
 }
 
 // Ignore only floating-point residue with no material monetary value.
@@ -53,6 +72,14 @@ function negligibleQuantity(shares: number, value: number): boolean {
 
 function cmpDatetime(a: Date, b: Date): number {
   return a.getTime() - b.getTime();
+}
+
+function eventRank(row: Row): number {
+  if (row.tx_type === "BUY") return 0;
+  if (row.tx_type === "SELL" && row.type !== "WARRANT_EXERCISE") return 1;
+  if (row.type === "WARRANT_EXERCISE") return 2;
+  if (row.tx_type === "TILG") return 3;
+  return 4;
 }
 
 export function run_engine(df: Row[]): EngineResult {
@@ -97,24 +124,38 @@ export function run_engine(df: Row[]): EngineResult {
   const lot_matches: LotMatch[] = [];
   const realization_events: RealizationEvent[] = [];
   const calendar = (row: Row) => row.date || fmtYMD(row.datetime);
-  const emit = (row: Row, kind: RealizationEvent["kind"], matches: LotMatch[], net: number, unmatched = 0) => {
+  const emit = (row: Row, kind: RealizationEvent["kind"], matches: LotMatch[], net: number, unmatched = 0, overrides?: { proceeds?: number; exit_fees?: number; exit_taxes?: number }) => {
     const shares = matches.reduce((n, m) => n + m.shares, 0);
-    let acquisition = 0;
+    let acquisition_fees = 0, acquisition_taxes = 0;
     for (const match of matches) {
       const index = Number(match.lot_key?.replace("@row:", ""));
       const buy = df[index];
-      if (buy?.tx_type === "BUY" && nz(buy.shares) > 0)
-        acquisition += (chargeExpense(buy, buy.fee) + chargeExpense(buy, buy.tax)) * match.shares / nz(buy.shares);
+      if (buy?.tx_type === "BUY" && nz(buy.shares) > 0) {
+        const ratio = match.shares / nz(buy.shares);
+        acquisition_fees += chargeExpense(buy, buy.fee) * ratio;
+        acquisition_taxes += chargeExpense(buy, buy.tax) * ratio;
+      }
     }
+    const acquisition = acquisition_fees + acquisition_taxes;
     const cost = matches.reduce((n, m) => n + m.cost_basis, 0);
-    const proceeds = row.tx_type === "SELL" ? tradeGross(row) : kind === "redemption" ? nz(row.amount) : matches.reduce((n, m) => n + m.proceeds, 0);
-    const exit = kind === "extinction" && row.tx_type === "BUY" ? 0 : chargeExpense(row, row.fee) + chargeExpense(row, row.tax);
+    const proceeds = overrides?.proceeds !== undefined
+      ? overrides.proceeds
+      : (row.tx_type === "SELL" ? tradeGross(row) : kind === "redemption" ? nz(row.amount) : matches.reduce((n, m) => n + m.proceeds, 0));
+    const exit_fees = overrides?.exit_fees !== undefined
+      ? overrides.exit_fees
+      : (kind === "extinction" && row.tx_type === "BUY" ? 0 : chargeExpense(row, row.fee));
+    const exit_taxes = overrides?.exit_taxes !== undefined
+      ? overrides.exit_taxes
+      : (kind === "extinction" && row.tx_type === "BUY" ? 0 : chargeExpense(row, row.tax));
+    const exit = exit_fees + exit_taxes;
     const unknown = unmatched > 0 || kind === "legacy_cover";
     const identity = row.movement_id || `${sellIdentity(row)}:${rowIndices.get(row)}`;
     realization_events.push({ id: `${identity}:${kind}`, movement_id: identity, transaction_id: row.transaction_id,
       date: calendar(row), datetime: isoFormat(row.datetime), kind, isin: row.symbol, name: row.name,
       shares: shares + unmatched, gross_proceeds: proceeds, gross_cost: cost - acquisition,
-      acquisition_charges: acquisition, exit_charges: exit, gross_result: proceeds - cost + acquisition,
+      acquisition_charges: acquisition, exit_charges: exit,
+      acquisition_fees, acquisition_taxes, exit_fees, exit_taxes,
+      gross_result: unknown ? null : proceeds - cost + acquisition,
       net_result: unknown ? null : net, known_net_result: kind === "legacy_cover" ? 0 : net,
       cost_quality: unknown ? "unknown" : "known", unmatched_shares: unmatched, lots: matches });
   };
@@ -123,11 +164,13 @@ export function run_engine(df: Row[]): EngineResult {
   const open_positions: OpenPosition[] = [];
   let raw_open_cost = 0;
 
-  const getClosed = (isin: string, name: string): ClosedPosition => {
+  const getClosed = (isin: string, name: string, assetClass?: string): ClosedPosition => {
     let cp = closed_positions.get(isin);
     if (!cp) {
-      cp = emptyClosed(isin, name);
+      cp = emptyClosed(isin, name, assetClass);
       closed_positions.set(isin, cp);
+    } else if (!cp.asset_class && assetClass) {
+      cp.asset_class = assetClass;
     }
     return cp;
   };
@@ -146,34 +189,66 @@ export function run_engine(df: Row[]): EngineResult {
     }
     let total_invested = 0;
     let total_fees = 0;
+    let total_trade_tax = 0;
     let total_trades = 0;
     let lot_id = 1;
     let open_lots: Lot[] = [];
 
-    const events: Array<{ dt: Date; kind: number; row: Row }> = [];
-    for (const row of rows) events.push({ dt: row.datetime, kind: 0, row });
-    for (const r of tilg_rows) events.push({ dt: r.datetime, kind: 1, row: r });
-    events.sort((a, b) => {
-      const c = cmpDatetime(a.dt, b.dt);
-      if (c !== 0) return c;
-      return a.kind - b.kind;
-    });
+    const events: Array<{ dt: Date; kind: number; rank: number; index: number; row: Row }> = [];
+    for (const row of rows) events.push({ dt: row.datetime, kind: 0, rank: eventRank(row), index: rowIndices.get(row) ?? 0, row });
+    for (const r of tilg_rows) events.push({ dt: r.datetime, kind: 1, rank: eventRank(r), index: rowIndices.get(r) ?? 0, row: r });
+    events.sort((a, b) => cmpDatetime(a.dt, b.dt) || a.rank - b.rank || a.index - b.index);
+
+    // Pair zero-proceeds WARRANT_EXERCISE events with their corresponding TILG
+    // cash settlement (same-day, T+1/T+2 cross-day, or slightly out-of-order)
+    // so one economic knock-out/exercise is never split into two tax disposals.
+    const PAIR_WINDOW_MS = 14 * 86_400_000;
+    const pairedTilgByWe = new Map<Row, Row>();
+    const consumedTilgRows = new Set<Row>();
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.row.type !== "WARRANT_EXERCISE" || tradeGross(ev.row) !== 0) continue;
+      let bestIdx = -1;
+      let bestDelta = Infinity;
+      for (let j = 0; j < events.length; j++) {
+        if (events[j].kind !== 1 || consumedTilgRows.has(events[j].row)) continue;
+        const delta = Math.abs(events[j].dt.getTime() - ev.dt.getTime());
+        if (delta > PAIR_WINDOW_MS) continue;
+        const lo = Math.min(i, j), hi = Math.max(i, j);
+        let blocked = false;
+        for (let k = lo + 1; k < hi; k++) {
+          const mid = events[k].row;
+          if (mid.tx_type === "BUY" || mid.type === "WARRANT_EXERCISE") { blocked = true; break; }
+        }
+        if (blocked) continue;
+        if (delta < bestDelta) { bestDelta = delta; bestIdx = j; }
+      }
+      if (bestIdx !== -1) {
+        pairedTilgByWe.set(ev.row, events[bestIdx].row);
+        consumedTilgRows.add(events[bestIdx].row);
+      }
+    }
 
     for (const ev of events) {
       const row = ev.row;
+      if (consumedTilgRows.has(row)) continue;
       const matchStart = lot_matches.length;
 
       if (ev.kind === 1) {
         const amount = nz(row.amount);
-        const disposal_charges = chargeExpense(row, row.fee) + chargeExpense(row, row.tax);
-        total_fees += chargeExpense(row, row.fee);
-        const cost = open_lots.reduce((acc, l) => acc + l.total_cost, 0);
+        const exit_fee = chargeExpense(row, row.fee);
+        const exit_tax = chargeExpense(row, row.tax);
+        const disposal_charges = exit_fee + exit_tax;
+        total_fees += exit_fee;
+        total_trade_tax += exit_tax;
+        const cost = open_lots.reduce((acc, l) => acc + l.total_cost + (l.shares < 0 ? (l.disposal_fees ?? 0) : 0), 0);
         const shares_taken = open_lots.reduce((acc, l) => acc + l.shares, 0);
         const realized_pl = amount - cost - disposal_charges;
-        const month = (row.date || fmtYMD(row.datetime)).slice(0, 7);
+        const evDate = calendar(row);
+        const month = evDate.slice(0, 7);
         monthly_pl[month] = (monthly_pl[month] ?? 0) + realized_pl;
-        daily_pl[(row.date || fmtYMD(row.datetime))] = (daily_pl[(row.date || fmtYMD(row.datetime))] ?? 0) + realized_pl;
-        const cp = getClosed(isin, name);
+        daily_pl[evDate] = (daily_pl[evDate] ?? 0) + realized_pl;
+        const cp = getClosed(isin, name, asset_class);
         cp.total_realized_pl += realized_pl;
         if (shares_taken > 0) {
           cp.closed_lots += 1;
@@ -181,8 +256,9 @@ export function run_engine(df: Row[]): EngineResult {
         }
         if (open_lots.length === 0 && (amount !== 0 || disposal_charges !== 0)) {
           lot_matches.push({ isin, name, sell_id: sellIdentity(row), sell_key: sellKey(row),
-            sell_datetime: isoFormat(row.datetime), lot_datetime: "", shares: 0,
-            proceeds: amount, cost_basis: 0, pl: amount, disposal_fees: disposal_charges });
+            sell_datetime: isoFormat(row.datetime), sell_date: evDate, lot_datetime: "", lot_date: "", shares: 0,
+            proceeds: amount, cost_basis: 0, pl: amount,
+            disposal_fees: disposal_charges, disposal_fee: exit_fee, disposal_tax: exit_tax });
         }
         for (const l of open_lots) {
           const share_ratio = shares_taken > 0 ? l.shares / shares_taken : 0;
@@ -193,13 +269,17 @@ export function run_engine(df: Row[]): EngineResult {
             sell_id: sellIdentity(row),
             sell_key: sellKey(row),
             sell_datetime: isoFormat(row.datetime),
+            sell_date: evDate,
             lot_datetime: isoFormat(l.datetime),
+            lot_date: l.date ?? (l.datetime ? fmtYMD(l.datetime) : ""),
             lot_key: l.buy_key,
             shares: l.shares,
             proceeds: proceeds_lot,
             cost_basis: l.total_cost,
             pl: proceeds_lot - l.total_cost,
             disposal_fees: disposal_charges * share_ratio,
+            disposal_fee: exit_fee * share_ratio,
+            disposal_tax: exit_tax * share_ratio,
           });
         }
         emit(row, "redemption", lot_matches.slice(matchStart), realized_pl,
@@ -209,25 +289,28 @@ export function run_engine(df: Row[]): EngineResult {
       }
 
       const shares = nz(row.shares);
-      const gross = tradeGross(row);
+      const pairedTilg = row.type === "WARRANT_EXERCISE" ? pairedTilgByWe.get(row) : undefined;
+      const gross = pairedTilg ? nz(pairedTilg.amount) : tradeGross(row);
       const price = shares > 0 ? gross / shares : 0;
-      const fee = chargeExpense(row, row.fee);
-      const tax = chargeExpense(row, row.tax);
+      const fee = chargeExpense(row, row.fee) + (pairedTilg ? chargeExpense(pairedTilg, pairedTilg.fee) : 0);
+      const tax = chargeExpense(row, row.tax) + (pairedTilg ? chargeExpense(pairedTilg, pairedTilg.tax) : 0);
       const total_cost = shares * price + fee + tax;
 
       if (row.tx_type === "BUY") {
         total_invested += shares * price;
         total_fees += fee;
+        total_trade_tax += tax;
         total_trades += 1;
 
         if (row.knocked === true && !df.some((r) => r.symbol === isin && r.type === "WARRANT_EXERCISE" && r.datetime >= row.datetime)) {
-          const lot: Lot = { id: lot_id++, buy_key: sellKey(row), shares, price, total_cost, datetime: row.datetime };
+          const lot: Lot = { id: lot_id++, buy_key: sellKey(row), shares, price, total_cost, datetime: row.datetime, date: calendar(row) };
           const realized_pl = -lot.total_cost;
           const ko_dt = row.datetime;
-          const month = calendar(row).slice(0, 7);
+          const ko_date = calendar(row);
+          const month = ko_date.slice(0, 7);
           monthly_pl[month] = (monthly_pl[month] ?? 0) + realized_pl;
-          daily_pl[calendar(row)] = (daily_pl[calendar(row)] ?? 0) + realized_pl;
-          const cp = getClosed(isin, name);
+          daily_pl[ko_date] = (daily_pl[ko_date] ?? 0) + realized_pl;
+          const cp = getClosed(isin, name, asset_class);
           cp.total_realized_pl += realized_pl;
           cp.closed_lots += 1;
           cp.total_shares_sold += shares;
@@ -236,7 +319,9 @@ export function run_engine(df: Row[]): EngineResult {
             name,
             sell_id: "",
             sell_datetime: isoFormat(ko_dt),
+            sell_date: ko_date,
             lot_datetime: isoFormat(row.datetime),
+            lot_date: ko_date,
             lot_key: sellKey(row),
             shares: shares,
             proceeds: 0,
@@ -253,13 +338,16 @@ export function run_engine(df: Row[]): EngineResult {
             const covered = Math.min(to_allocate, -neg.shares);
             const cover_ratio = covered / -neg.shares;
             const proceeds_portion = -neg.total_cost * cover_ratio;
-            const disposal_fees = (neg.disposal_fees ?? 0) * cover_ratio;
+            const disposal_fee = (neg.disposal_fee ?? 0) * cover_ratio;
+            const disposal_tax = (neg.disposal_tax ?? 0) * cover_ratio;
+            const disposal_fees = (neg.disposal_fees ?? (disposal_fee + disposal_tax)) * cover_ratio;
             const cover_cost = covered * price + (fee + tax) * covered / shares;
-            const cover_pl = proceeds_portion - cover_cost;
-            const month = (row.date || fmtYMD(row.datetime)).slice(0, 7);
-            daily_pl[(row.date || fmtYMD(row.datetime))] = (daily_pl[(row.date || fmtYMD(row.datetime))] ?? 0) + cover_pl;
+            const cover_pl = proceeds_portion - cover_cost - disposal_fees;
+            const evDate = calendar(row);
+            const month = evDate.slice(0, 7);
+            daily_pl[evDate] = (daily_pl[evDate] ?? 0) + cover_pl;
             monthly_pl[month] = (monthly_pl[month] ?? 0) + cover_pl;
-            const cp = getClosed(isin, name);
+            const cp = getClosed(isin, name, asset_class);
             cp.total_realized_pl += cover_pl;
             cp.closed_lots += 1;
             cp.total_shares_sold += covered;
@@ -269,22 +357,29 @@ export function run_engine(df: Row[]): EngineResult {
               sell_id: sellIdentity(row),
               sell_key: sellKey(row),
               sell_datetime: isoFormat(row.datetime),
+              sell_date: evDate,
               lot_datetime: isoFormat(neg.datetime),
+              lot_date: neg.date ?? (neg.datetime ? fmtYMD(neg.datetime) : ""),
               lot_key: neg.buy_key,
               shares: covered,
               proceeds: proceeds_portion,
               cost_basis: cover_cost,
               pl: cover_pl,
               disposal_fees,
+              disposal_fee,
+              disposal_tax,
             });
             neg.shares += covered;
             neg.total_cost += proceeds_portion;
+            neg.disposal_fee = (neg.disposal_fee ?? 0) - disposal_fee;
+            neg.disposal_tax = (neg.disposal_tax ?? 0) - disposal_tax;
             neg.disposal_fees = (neg.disposal_fees ?? 0) - disposal_fees;
             to_allocate -= covered;
             if (negligibleQuantity(neg.shares, neg.total_cost)) {
-              monthly_pl[month] = (monthly_pl[month] ?? 0) + -neg.total_cost;
-              daily_pl[(row.date || fmtYMD(row.datetime))] = (daily_pl[(row.date || fmtYMD(row.datetime))] ?? 0) + -neg.total_cost;
-              cp.total_realized_pl += -neg.total_cost;
+              const residual = -neg.total_cost - (neg.disposal_fees ?? 0);
+              monthly_pl[month] = (monthly_pl[month] ?? 0) + residual;
+              daily_pl[evDate] = (daily_pl[evDate] ?? 0) + residual;
+              cp.total_realized_pl += residual;
               open_lots.shift();
             }
           }
@@ -292,12 +387,14 @@ export function run_engine(df: Row[]): EngineResult {
           if (to_allocate > 0) {
             const ratio = to_allocate / shares;
             const lot_cost = to_allocate * price + (fee + tax) * ratio;
-            open_lots.push({ id: lot_id++, buy_key: sellKey(row), shares: to_allocate, price, total_cost: lot_cost, datetime: row.datetime });
+            open_lots.push({ id: lot_id++, buy_key: sellKey(row), shares: to_allocate, price, total_cost: lot_cost, datetime: row.datetime, date: calendar(row) });
           }
         }
       } else if (row.tx_type === "SELL") {
         total_fees += fee;
+        total_trade_tax += tax;
         total_trades += 1;
+        const evDate = calendar(row);
         let remaining = shares;
         let sell_proceeds = 0;
         let cost_basis_total = 0;
@@ -317,7 +414,9 @@ export function run_engine(df: Row[]): EngineResult {
             sell_id: sellIdentity(row),
             sell_key: sellKey(row),
             sell_datetime: isoFormat(row.datetime),
+            sell_date: evDate,
             lot_datetime: isoFormat(lot.datetime),
+            lot_date: lot.date ?? (lot.datetime ? fmtYMD(lot.datetime) : ""),
             lot_key: lot.buy_key,
             shares: used,
             proceeds: used * price,
@@ -334,25 +433,62 @@ export function run_engine(df: Row[]): EngineResult {
         }
 
         if (negligibleQuantity(remaining, remaining * price)) remaining = 0;
+        const matched_shares = shares - remaining;
+        const opensShort = remaining > 0 && price > 0 && !pairedTilg;
+        const matched_ratio = shares > 0 && opensShort ? matched_shares / shares : 1;
+        const immediate_fee = fee * matched_ratio;
+        const immediate_tax = tax * matched_ratio;
+        const immediate_charges = immediate_fee + immediate_tax;
+
+        // Allocate immediate disposal fee/tax proportionally across matched long lots
+        // so tax_report.ts never double-counts charges on partially short sales.
+        if (matched_shares > 0) {
+          for (let mIdx = matchStart; mIdx < lot_matches.length; mIdx++) {
+            const match = lot_matches[mIdx];
+            const mRatio = match.shares / matched_shares;
+            match.disposal_fee = immediate_fee * mRatio;
+            match.disposal_tax = immediate_tax * mRatio;
+            match.disposal_fees = immediate_charges * mRatio;
+          }
+        } else if (pairedTilg && (gross !== 0 || immediate_charges !== 0)) {
+          // Paired WARRANT_EXERCISE with no documented acquisition lot: preserve cash settlement
+          // proceeds/charges without inventing a fake short position.
+          sell_proceeds = gross;
+          lot_matches.push({
+            isin, name, sell_id: sellIdentity(row), sell_key: sellKey(row),
+            sell_datetime: isoFormat(row.datetime), sell_date: evDate, lot_datetime: "", lot_date: "",
+            shares: 0, proceeds: gross, cost_basis: 0, pl: gross,
+            disposal_fee: immediate_fee, disposal_tax: immediate_tax, disposal_fees: immediate_charges,
+          });
+        }
+
         if (remaining > 0) {
-          if (price > 0) {
+          if (opensShort) {
             console.warn(`SELL ${isin} exceeds bought quantity: ${remaining.toFixed(4)} shares tracked as short`);
-            open_lots.push({ id: lot_id++, buy_key: sellKey(row), shares: -remaining, price, total_cost: -(remaining * price), disposal_fees: (fee + tax) * remaining / shares, datetime: row.datetime });
+            const shortRatio = shares > 0 ? remaining / shares : 0;
+            const short_fee = fee * shortRatio;
+            const short_tax = tax * shortRatio;
+            open_lots.push({
+              id: lot_id++, buy_key: sellKey(row), shares: -remaining, price,
+              total_cost: -(remaining * price),
+              disposal_fee: short_fee, disposal_tax: short_tax, disposal_fees: short_fee + short_tax,
+              datetime: row.datetime, date: evDate,
+            });
           } else {
             console.info(`SELL ${isin}: ${remaining.toFixed(4)} unmatched shares at zero price (expiration), ignored`);
           }
         }
 
-        const realized_pl = sell_proceeds - cost_basis_total - fee - tax;
-        const month = (row.date || fmtYMD(row.datetime)).slice(0, 7);
-        if (sell_proceeds !== 0 || cost_basis_total !== 0 || fee !== 0 || tax !== 0) {
+        const realized_pl = sell_proceeds - cost_basis_total - immediate_charges;
+        const month = evDate.slice(0, 7);
+        if (sell_proceeds !== 0 || cost_basis_total !== 0 || immediate_charges !== 0) {
           monthly_pl[month] = (monthly_pl[month] ?? 0) + realized_pl;
-          daily_pl[(row.date || fmtYMD(row.datetime))] = (daily_pl[(row.date || fmtYMD(row.datetime))] ?? 0) + realized_pl;
+          daily_pl[evDate] = (daily_pl[evDate] ?? 0) + realized_pl;
         }
-        const cp = getClosed(isin, name);
+        const cp = getClosed(isin, name, asset_class);
         cp.total_realized_pl += realized_pl;
-        emit(row, row.type === "WARRANT_EXERCISE" ? "extinction" : "sale", lot_matches.slice(matchStart), realized_pl, remaining);
-        const matched_shares = shares - remaining;
+        emit(row, row.type === "WARRANT_EXERCISE" ? "extinction" : "sale", lot_matches.slice(matchStart), realized_pl, remaining,
+          { proceeds: pairedTilg ? gross : tradeGross(row), exit_fees: immediate_fee, exit_taxes: immediate_tax });
         if (matched_shares > 0) {
           cp.closed_lots += 1;
           cp.total_shares_sold += matched_shares;
@@ -360,10 +496,10 @@ export function run_engine(df: Row[]): EngineResult {
       }
     }
 
-    open_lots = open_lots.filter((lot) => !negligibleQuantity(lot.shares, lot.total_cost));
+    open_lots = open_lots.filter((lot) => !negligibleQuantity(lot.shares, lot.total_cost + (lot.shares < 0 ? (lot.disposal_fees ?? 0) : 0)));
     if (open_lots.length > 0) {
       const remaining_shares = open_lots.reduce((acc, l) => acc + l.shares, 0);
-      const total_cost_basis = open_lots.reduce((acc, l) => acc + l.total_cost, 0);
+      const total_cost_basis = open_lots.reduce((acc, l) => acc + l.total_cost + (l.shares < 0 ? (l.disposal_fees ?? 0) : 0), 0);
       raw_open_cost += total_cost_basis;
       const avg_cost = Math.abs(remaining_shares) > 0 ? total_cost_basis / remaining_shares : 0;
       open_positions.push({
@@ -377,7 +513,7 @@ export function run_engine(df: Row[]): EngineResult {
       });
     }
 
-    const cp = getClosed(isin, name);
+    const cp = getClosed(isin, name, asset_class);
     per_product.set(isin, {
       isin,
       name,
@@ -389,6 +525,7 @@ export function run_engine(df: Row[]): EngineResult {
       total_dividend_tax: 0,
       total_dividends_net: 0,
       total_fees: roundTo(total_fees, 2),
+      total_trade_tax: roundTo(total_trade_tax, 2),
       total_trades,
     });
   }
@@ -432,12 +569,10 @@ export function run_engine(df: Row[]): EngineResult {
 
   const total_realized_pl = [...closed_positions.values()].reduce((acc, cp) => acc + cp.total_realized_pl, 0);
 
-  const summary = computeSummary(df, cash_rows);
+  const { summary, raw } = computeSummaryRaw(df, cash_rows);
+  const raw_income = raw.dividends_net + raw.interest_net + raw.saveback_net;
   summary.total_realized_pl = roundTo(total_realized_pl, 2);
-  summary.total_income = roundTo(
-    total_realized_pl + summary.total_dividends_net + summary.total_interest_net + summary.total_saveback_net,
-    2
-  );
+  summary.total_income = roundTo(total_realized_pl + raw_income, 2);
 
   const cash_balance = df.reduce((acc, row) => {
     const amount = isna(row.amount) && (row.tx_type === "BUY" || row.tx_type === "SELL")
@@ -449,12 +584,11 @@ export function run_engine(df: Row[]): EngineResult {
     .reduce((a, r) => a + chargeExpense(r, r.fee) + chargeExpense(r, r.tax), 0);
   const open_cost = raw_open_cost;
   const standalone_fees = -sumOf(fee_rows, "amount") + standalone_fee_col;
-  const income = summary.total_dividends_net + summary.total_interest_net + summary.total_saveback_net;
-  const sources = summary.net_deposits + income + total_realized_pl;
-  const uses = cash_balance + open_cost + summary.total_card_spending + standalone_fees;
+  const sources = raw.net_deposits + raw_income + total_realized_pl;
+  const uses = cash_balance + open_cost + raw.card_spending + standalone_fees;
   summary.reconciliation = {
     net_deposits: summary.net_deposits,
-    income: roundTo(income, 2),
+    income: roundTo(raw_income, 2),
     realized_pl: summary.total_realized_pl,
     cash_balance: roundTo(cash_balance, 2),
     open_positions_cost: roundTo(open_cost, 2),
@@ -467,13 +601,14 @@ export function run_engine(df: Row[]): EngineResult {
   for (const p of per_product.values()) {
     const ac = p.asset_class || "(empty)";
     if (!by_class[ac]) {
-      by_class[ac] = { total_invested: 0, total_realized_pl: 0, total_dividends: 0, total_dividend_tax: 0, total_fees: 0, count: 0 };
+      by_class[ac] = { total_invested: 0, total_realized_pl: 0, total_dividends: 0, total_dividend_tax: 0, total_fees: 0, total_trade_tax: 0, count: 0 };
     }
     by_class[ac].total_invested += p.total_invested;
     by_class[ac].total_realized_pl += closed_positions.get(p.isin)?.total_realized_pl ?? 0;
     by_class[ac].total_dividends += p.total_dividends;
     by_class[ac].total_dividend_tax += p.total_dividend_tax;
     by_class[ac].total_fees += p.total_fees;
+    by_class[ac].total_trade_tax += p.total_trade_tax ?? 0;
     by_class[ac].count += 1;
   }
   const by_asset_class: Record<string, Record<string, number>> = {};
@@ -511,38 +646,47 @@ export function run_engine(df: Row[]): EngineResult {
   };
 }
 
-function computeSummary(df: Row[], cash_rows: Row[]): Record<string, any> {
+function computeSummaryRaw(df: Row[], cash_rows: Row[]): { summary: Record<string, any>; raw: { net_deposits: number; dividends_net: number; interest_net: number; saveback_net: number; card_spending: number } } {
   const deposits = sumOf(cash_rows.filter((r) => r.tx_type === "DEPOSIT"), "amount");
   const withdrawals = -sumOf(cash_rows.filter((r) => r.tx_type === "WITHDRAWAL"), "amount");
   const dividends = sumOf(cash_rows.filter((r) => r.tx_type === "DIVIDEND"), "amount");
   const dividend_tax = cash_rows.filter((r) => r.tx_type === "DIVIDEND").reduce((a, r) => a + chargeExpense(r, r.tax), 0);
   const dividend_fees = cash_rows.filter((r) => r.tx_type === "DIVIDEND").reduce((a, r) => a + chargeExpense(r, r.fee), 0);
+  const dividends_net = dividends - dividend_tax - dividend_fees;
   const interest_rows = cash_rows.filter((r) => r.tx_type === "INTEREST");
   const interest = sumOf(interest_rows, "amount");
   const interest_net = interest_rows.reduce((a, r) => a + nz(r.amount) - chargeExpense(r, r.tax) - chargeExpense(r, r.fee), 0);
   const saveback = sumOf(cash_rows.filter((r) => r.tx_type === "SAVEBACK"), "amount");
   const saveback_net = cash_rows.filter((r) => r.tx_type === "SAVEBACK").reduce((a, r) => a + nz(r.amount) - chargeExpense(r, r.tax) - chargeExpense(r, r.fee), 0);
   const fees = -sumOf(cash_rows.filter((r) => r.tx_type === "FEE"), "amount") + df.reduce((a, r) => a + chargeExpense(r, r.fee), 0);
+  const trade_tax = df.filter((r) => ["BUY", "SELL", "TILG"].includes(r.tx_type)).reduce((a, r) => a + chargeExpense(r, r.tax), 0);
+  const total_taxes = df.reduce((a, r) => a + chargeExpense(r, r.tax), 0);
   const card_spending = -sumOf(cash_rows.filter((r) => r.tx_type === "CARD"), "amount");
 
   const total_buys = df.filter((r) => r.tx_type === "BUY").reduce((a, r) => a + tradeGross(r), 0);
   const total_sells = df.filter((r) => r.tx_type === "SELL").reduce((a, r) => a + tradeGross(r), 0);
   const invested = total_buys - total_sells;
+  const net_deposits = deposits - withdrawals;
 
   return {
-    total_deposits: roundTo(deposits, 2),
-    total_withdrawals: roundTo(withdrawals, 2),
-    net_deposits: roundTo(deposits - withdrawals, 2),
-    total_dividends: roundTo(dividends, 2),
-    total_dividend_tax: roundTo(dividend_tax, 2),
-    total_dividends_net: roundTo(dividends - dividend_tax - dividend_fees, 2),
-    total_interest: roundTo(interest, 2),
-    total_interest_net: roundTo(interest_net, 2),
-    total_saveback_net: roundTo(saveback_net, 2),
-    total_saveback: roundTo(saveback, 2),
-    total_fees: roundTo(fees, 2),
-    total_card_spending: roundTo(card_spending, 2),
-    total_invested: roundTo(invested, 2),
+    summary: {
+      total_deposits: roundTo(deposits, 2),
+      total_withdrawals: roundTo(withdrawals, 2),
+      net_deposits: roundTo(net_deposits, 2),
+      total_dividends: roundTo(dividends, 2),
+      total_dividend_tax: roundTo(dividend_tax, 2),
+      total_dividends_net: roundTo(dividends_net, 2),
+      total_interest: roundTo(interest, 2),
+      total_interest_net: roundTo(interest_net, 2),
+      total_saveback_net: roundTo(saveback_net, 2),
+      total_saveback: roundTo(saveback, 2),
+      total_fees: roundTo(fees, 2),
+      total_trade_tax: roundTo(trade_tax, 2),
+      total_taxes: roundTo(total_taxes, 2),
+      total_card_spending: roundTo(card_spending, 2),
+      total_invested: roundTo(invested, 2),
+    },
+    raw: { net_deposits, dividends_net, interest_net, saveback_net, card_spending },
   };
 }
 
@@ -612,7 +756,7 @@ export function compute_spending(df: Row[], rules?: CardRule[]): { by_category: 
     if (row.tx_type !== "CARD") continue;
     const amount = isna(row.amount) ? 0 : nz(row.amount);
     const mcc = String(row.mcc_code ?? "").trim();
-    const category = category_for_merchant(row.name, mcc, rules);
+    const category = category_for_merchant(cardMerchantName(row), mcc, rules);
     by_category.set(category, (by_category.get(category) ?? 0) + -amount);
     const month = (row.date || fmtYMD(row.datetime)).slice(0, 7);
     by_month.set(month, (by_month.get(month) ?? 0) + -amount);
@@ -645,7 +789,7 @@ export function compute_income(df: Row[]): { monthly: Array<Record<string, any>>
       entry.dividends += amount - wht - fees;
       const currency = (row.currency || row.original_currency || "").trim();
       dividends.push({
-        date: isoFormat(row.datetime).slice(0, 10),
+        date: row.date || fmtYMD(row.datetime),
         name: row.name,
         isin: row.symbol,
         gross: roundTo(amount, 2),
@@ -713,12 +857,16 @@ export function compute_derivative_executions(df: Row[], knocked_ids: Set<string
   }
 
   for (const row of warrant_ex) {
-    ensure(row).warrant_quantity += Math.abs(nz(row.shares));
+    const entry = ensure(row);
+    entry.warrant_quantity += Math.abs(nz(row.shares));
+    entry.warrant_return -= chargeExpense(row, row.fee) + chargeExpense(row, row.tax);
   }
 
   for (const row of tilg) {
     const entry = ensure(row);
-    if (!isna(row.amount)) entry.warrant_return += nz(row.amount) - chargeExpense(row, row.fee) - chargeExpense(row, row.tax);
+    if (!isna(row.amount) || !isna(row.fee) || !isna(row.tax)) {
+      entry.warrant_return += nz(row.amount) - chargeExpense(row, row.fee) - chargeExpense(row, row.tax);
+    }
   }
 
   const result: Array<Record<string, any>> = [];
@@ -742,7 +890,7 @@ export function auto_detect_knocked(df: Row[]): Set<string> {
   const ids = new Set<string>();
   const events = df.map((row, index) => ({ row, index }))
     .filter(({ row }) => row.asset_class === "DERIVATIVE")
-    .sort((a, b) => cmpDatetime(a.row.datetime, b.row.datetime) || a.index - b.index);
+    .sort((a, b) => cmpDatetime(a.row.datetime, b.row.datetime) || eventRank(a.row) - eventRank(b.row) || a.index - b.index);
   for (const { row, index } of events) {
     const queue = lots.get(row.symbol) ?? [];
     lots.set(row.symbol, queue);
@@ -774,13 +922,14 @@ export function compute_card_transactions(df: Row[], rules?: CardRule[]): Array<
   const result: Array<Record<string, any>> = [];
   for (const row of card) {
     const mcc = String(row.mcc_code ?? "").trim();
+    const merchant = cardMerchantName(row);
     result.push({
       id: row.transaction_id ?? "",
       datetime: isoFormat(row.datetime),
-      name: row.name,
+      name: merchant,
       amount: isna(row.amount) ? null : roundTo(-nz(row.amount), 2),
       description: row.description ?? "",
-      category: category_for_merchant(row.name, mcc, rules),
+      category: category_for_merchant(merchant, mcc, rules),
     });
   }
   return result;
@@ -790,7 +939,7 @@ export function uncategorized_vendors(df: Row[], rules?: CardRule[]): Array<{ na
   const groups = new Map<string, { name: string; count: number; total: number }>();
   for (const row of df) {
     if (row.tx_type !== "CARD") continue;
-    const name = String(row.name ?? "").trim();
+    const name = cardMerchantName(row);
     if (!name) continue;
     const mcc = String(row.mcc_code ?? "").trim();
     if (category_for_merchant(name, mcc, rules) !== "Other") continue;

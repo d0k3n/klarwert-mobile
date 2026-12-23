@@ -1,10 +1,19 @@
 import type { Product, Row } from "./types.ts";
 
+const UNDERLYING_ALIASES = new Map<string, string>([
+  ["silber", "Silver"],
+  ["rohöl", "Crude Oil"],
+  ["rohoel", "Crude Oil"],
+  ["platin", "Platinum"],
+  ["kupfer", "Copper"],
+]);
+
 export function underlyingFromDescription(description: string): string {
   // Match the broker's product description, keeping commas within asset names.
   // Exercise and migration descriptions contain no underlying information.
   const match = /\bauf\s+(.+?)(?:,\s*quantity\s*:.*)?$/i.exec(description.replace(/\s+/g, " ").trim());
-  return match?.[1].trim() ?? "";
+  const raw = match?.[1].trim() ?? "";
+  return UNDERLYING_ALIASES.get(raw.toLocaleLowerCase()) ?? raw;
 }
 
 export function productsWithUnderlyings(products: Product[], rows: Row[]): Product[] {

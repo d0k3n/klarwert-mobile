@@ -71,6 +71,7 @@ export function xirr(flows: Flow[]): number | null {
 export interface PerformanceOptions {
   valuedPositions?: OpenPosition[];
   asOf?: Date;
+  costAsOf?: Date;
 }
 
 export function compute_performance(df: Row[], result: EngineResult, options: PerformanceOptions = {}): Record<string, any> {
@@ -84,7 +85,9 @@ export function compute_performance(df: Row[], result: EngineResult, options: Pe
   const terminal_value_at_cost = Number.isFinite(costTerminal) ? roundTo(costTerminal, 2) : null;
   const lastDate = df.length ? df.reduce((acc, r) => r.datetime > acc ? r.datetime : acc, df[0].datetime) : null;
   const asOf = options.asOf ?? lastDate;
+  const costAsOf = options.costAsOf ?? asOf;
   if (asOf && (!Number.isFinite(asOf.getTime()) || (lastDate && asOf < lastDate))) throw new Error("Performance valuation date must be valid and no earlier than the last transaction");
+  if (costAsOf && (!Number.isFinite(costAsOf.getTime()) || (lastDate && costAsOf < lastDate))) throw new Error("Performance valuation date must be valid and no earlier than the last transaction");
   const valued = options.valuedPositions ?? [];
   const values = result.open_positions.map(p => {
     const match = valued.find(v => v.isin === p.isin && v.shares === p.shares);
@@ -95,8 +98,8 @@ export function compute_performance(df: Row[], result: EngineResult, options: Pe
   const valuation_complete = priced_positions === result.open_positions.length && Number.isFinite(marketTerminal);
   const terminal_value = valuation_complete ? roundTo(marketTerminal, 2) : null;
   const flows: Flow[] = df.filter(r => ["DEPOSIT", "WITHDRAWAL", "CARD"].includes(r.tx_type)).map(r => ({d:r.datetime, amount:-nz(r.amount)}));
-  const rateAt = (value: number | null) => value !== null && asOf ? xirr([...flows, {d:asOf,amount:value}]) : null;
-  const rate = rateAt(valuation_complete ? marketTerminal : null), costRate = rateAt(Number.isFinite(costTerminal) ? costTerminal : null);
+  const rateAt = (value: number | null, date: Date | null) => value !== null && date ? xirr([...flows, {d:date,amount:value}]) : null;
+  const rate = rateAt(valuation_complete ? marketTerminal : null, asOf), costRate = rateAt(Number.isFinite(costTerminal) ? costTerminal : null, costAsOf);
   const realizedValues = result.realization_events
     ? result.realization_events.filter(e => e.cost_quality === "known" && e.net_result !== null).map(e => roundTo(e.net_result!, 2))
     : result.closed_positions.map(c => roundTo(c.total_realized_pl, 2));
@@ -110,6 +113,7 @@ export function compute_performance(df: Row[], result: EngineResult, options: Pe
     valuation_basis: valuation_complete ? "market" : "incomplete",
     valuation_complete, priced_positions, total_positions:result.open_positions.length,
     as_of: asOf ? isoFormat(asOf) : null,
+    cost_as_of: costAsOf ? isoFormat(costAsOf) : null,
     winners:wins.length, losers:losses.length,
     win_rate:total_closed ? roundTo(100 * wins.length / total_closed,1):null,
     avg_win:wins.length ? roundTo(wins.reduce((a,b)=>a+b,0)/wins.length,2):null,

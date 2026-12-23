@@ -148,8 +148,8 @@ export function createResultsReport(a: ResultsAnalysis, now: Date, includeRealiz
     page(); heading("Appendix - all period realizations");
     paragraph("Incomplete operations show N/A for net result. Acquisition and exit charges include their recorded signs; amounts are in EUR.");
     table(["Date / instrument / ISIN", "Gross proceeds", "FIFO cost", "Charges", "Net EUR"], [78, 27, 27, 25, 25], a.realizations.map(e =>
-      [`${date(e.date)} | ${e.kind}\n${e.name || "Unnamed instrument"}\n${e.isin || e.id}`, e.gross_proceeds.toFixed(2), e.cost_quality === "known" ? e.gross_cost.toFixed(2) : "N/A",
-        (e.acquisition_charges + e.exit_charges).toFixed(2), e.cost_quality === "known" && e.net_result !== null ? money(e.net_result).replace(" EUR", "") : "N/A"]), [4]);
+      [`${date(e.date)} | ${e.kind}\n${e.name || "Unnamed instrument"}\n${e.isin || e.id}`, roundTo(e.gross_proceeds, 2).toFixed(2), e.cost_quality === "known" ? roundTo(e.gross_cost, 2).toFixed(2) : "N/A",
+        roundTo(e.acquisition_charges + e.exit_charges, 2).toFixed(2), e.cost_quality === "known" && e.net_result !== null ? money(e.net_result).replace(" EUR", "") : "N/A"]), [4]);
   }
   const pages = doc.getNumberOfPages();
   for (let p = 1; p <= pages; p++) {

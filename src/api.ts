@@ -54,7 +54,7 @@ let knockedIds = new Set<string>();
 let apiKey = "";
 let ledger: ImportLedger = emptyLedger();
 let revision = "legacy";
-const portfolioStore = createRevisionStore({ read: fsRead, write: fsWrite }, validatePortfolioState);
+const portfolioStore = createRevisionStore({ read: fsRead, write: fsWrite, remove: fsRemove }, validatePortfolioState);
 
 function portfolioState(): PortfolioState {
   return { ledger, config: makeUserConfig(userSettings, cardRules), prices, tickers, knockedIds: [...knockedIds] };
@@ -63,8 +63,7 @@ function portfolioState(): PortfolioState {
 async function publishPortfolio(state: PortfolioState): Promise<void> {
   state = { ...state, ledger: { ...state.ledger, revision: String(Number(ledger.revision) + 1) } };
   validatePortfolioState(state);
-  const flags = new Set(state.knockedIds);
-  assertFiniteAccounting(run_engine(ledgerRows(state.ledger).map(row => ({ ...row, knocked: flags.has(row.transaction_id) }))));
+  evaluateRows(ledgerRows(state.ledger), new Set(state.knockedIds));
   await portfolioStore.publish(state);
   applyPortfolio(state);
 }
@@ -115,6 +114,19 @@ async function fsWrite(name: string, data: string): Promise<void> {
     return;
   }
   localStorage.setItem("klarwert:" + name, data);
+}
+
+async function fsRemove(name: string): Promise<void> {
+  if (native) {
+    try {
+      await Filesystem.deleteFile({ path: name, directory: Directory.Data });
+    } catch (error: any) {
+      if (error?.code === "OS-PLUG-FILE-0008") return;
+      throw error;
+    }
+    return;
+  }
+  localStorage.removeItem("klarwert:" + name);
 }
 
 async function prefGet(key: string): Promise<string | null> {
@@ -234,16 +246,16 @@ function invalidateCache(): void {
   cacheResult = null;
 }
 
-function rowsWithKnockFlags(rows: Row[]): Row[] {
+function rowsWithKnockFlags(rows: Row[], flags: Set<string> = knockedIds): Row[] {
   // Detect with dedicated row keys so a supplied ID cannot alias an anonymous
   // operation's identity. Manual flags continue to refer to supplied IDs.
   const auto = auto_detect_knocked(rows.map((r, index) => ({ ...r, transaction_id: `@row:${index}` })));
   return rows.map((row, index) => ({ ...row, knocked: row.tx_type === "BUY" &&
-    (auto.has(`@row:${index}`) || (!!row.transaction_id && knockedIds.has(row.transaction_id))) }));
+    (auto.has(`@row:${index}`) || (!!row.transaction_id && flags.has(row.transaction_id))) }));
 }
 
-function evaluateRows(rows: Row[]): EngineResult {
-  const result = run_engine(rowsWithKnockFlags(rows));
+function evaluateRows(rows: Row[], flags: Set<string> = knockedIds): EngineResult {
+  const result = run_engine(rowsWithKnockFlags(rows, flags));
   assertFiniteAccounting(result);
   return result;
 }
@@ -320,6 +332,8 @@ async function handleApi(url: string, init?: RequestInit): Promise<Response> {
         return jsonResponse({ ...paginate(rows, request), revision });
       }
       case "GET automatic_projection":
+        if (query.has("revision") && query.get("revision") !== revision)
+          return jsonResponse({ ok: false, error: "Portfolio revision changed; reload before exporting" }, 409);
         return jsonResponse({ ...computeAutomaticProjection(df ?? [], computeData()), revision });
       case "GET backup":
         return new Response(exportBackup(portfolioState()), { headers: { "Content-Type": "application/json" } });
@@ -329,8 +343,7 @@ async function handleApi(url: string, init?: RequestInit): Promise<Response> {
           restored = parseBackup(typeof body === "string" ? body : JSON.stringify(body));
           // A restored portfolio receives a new local revision, even for the same source data.
           restored.ledger.revision = String(Number(ledger.revision) + 1);
-          const flags = new Set(restored.knockedIds);
-          assertFiniteAccounting(run_engine(ledgerRows(restored.ledger).map(row => ({ ...row, knocked: flags.has(row.transaction_id) }))));
+          evaluateRows(ledgerRows(restored.ledger), new Set(restored.knockedIds));
         } catch (e: any) { return jsonResponse({ ok: false, error: `Invalid backup: ${e.message}` }, 400); }
         await portfolioStore.publish(restored);
         applyPortfolio(restored);
@@ -356,7 +369,14 @@ async function handleApi(url: string, init?: RequestInit): Promise<Response> {
         }
         if (prepared.ledger.revision !== ledger.revision) {
           try {
-            const state = { ...portfolioState(), ledger: prepared.ledger };
+            const current = portfolioState();
+            const nextKnocked = prepared.summary.mode === "replace"
+              ? (() => {
+                  const ids = new Set(ledgerRows(prepared.ledger).map(r => r.transaction_id).filter(Boolean));
+                  return current.knockedIds.filter(id => ids.has(id));
+                })()
+              : current.knockedIds;
+            const state = { ...current, ledger: prepared.ledger, knockedIds: nextKnocked };
             await portfolioStore.publish(state);
             applyPortfolio(state);
           } catch (e: any) {
@@ -439,9 +459,24 @@ async function handleApi(url: string, init?: RequestInit): Promise<Response> {
         if (!df) return jsonResponse({});
         const result = computeData();
         const valued = apply_prices(result.open_positions, prices);
+        const lastDate = df.length ? df.reduce((acc, r) => (r.datetime > acc ? r.datetime : acc), df[0].datetime) : null;
+        let asOf: Date | undefined;
+        if (result.open_positions.length && lastDate) {
+          const quoteTimes = result.open_positions
+            .map(p => {
+              const entry = prices[p.isin];
+              return entry?.quoted_at ? Date.parse(entry.quoted_at) : NaN;
+            })
+            .filter(t => Number.isFinite(t));
+          const latestQuoteMs = quoteTimes.length === result.open_positions.length
+            ? Math.max(...quoteTimes)
+            : Date.now();
+          asOf = new Date(Math.max(lastDate.getTime(), latestQuoteMs));
+        }
         return jsonResponse(compute_performance(df, result, {
           valuedPositions: valued.positions,
-          ...(result.open_positions.length ? { asOf: new Date() } : {}),
+          ...(asOf ? { asOf } : {}),
+          ...(lastDate ? { costAsOf: lastDate } : {}),
         }));
       }
 

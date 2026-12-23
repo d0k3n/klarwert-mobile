@@ -24,7 +24,7 @@ export interface AnnualPLProjection {
 }
 
 function roundCurrency(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  return roundTo(value, 2);
 }
 
 function dateKey(date: Date): string {
@@ -113,7 +113,7 @@ export function computeAutomaticProjection(rows: Row[], result: EngineResult): A
   if (!rows.length) return null;
   const dates = rows.map(movementDate).sort(), as_of = dates.at(-1)!;
   const year = Number(as_of.slice(0,4)), yearStart = `${year}-01-01`, yearEnd = `${year}-12-31`;
-  const observedStart = dates.find(d => d >= yearStart)!;
+  const observedStart = dates[0] < yearStart ? yearStart : dates.find(d => d >= yearStart)!;
   const year_closed = year < new Date().getUTCFullYear() || as_of === yearEnd;
   const annual = (result.realization_events ?? []).filter(e => e.date >= yearStart && e.date <= as_of);
   const ytd = roundTo(annual.filter(e => e.cost_quality === "known" && e.net_result !== null).reduce((sum,e) => sum + roundTo(e.net_result!,2),0),2);

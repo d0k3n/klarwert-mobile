@@ -10,12 +10,49 @@ async function withFetch<T>(handler: (url: string) => unknown, body: () => Promi
   try { return await body(); } finally { globalThis.fetch = previous; }
 }
 
-test("provider quotes reject null, booleans, arrays, whitespace and nonfinite values", async () => {
-  for (const value of [null, true, false, [], [100], "", " ", -1, "Infinity", "1e309"]) {
+test("provider quotes reject null, booleans, arrays, whitespace, zero and nonfinite values", async () => {
+  for (const value of [null, true, false, [], [100], "", " ", 0, -1, "Infinity", "1e309"]) {
     await withFetch(() => ({ c: value }), async () => {
       await assert.rejects(fetch_price("SYNTHETIC.DE", "synthetic-key"), /invalid quote/, `quote ${JSON.stringify(value)}`);
     });
   }
+});
+
+test("London .L quotes resolve GBX pence and non-GBP currencies via profile", async () => {
+  await withFetch(url => {
+    if (url.includes("/quote?")) return { c: 2500, t: Math.floor(Date.now() / 1000) - 60 };
+    if (url.includes("/stock/profile2?")) return { currency: "GBp" };
+    throw new Error("unexpected request");
+  }, async () => {
+    const q = await fetch_price("VOD.L", "synthetic-key");
+    assert.equal(q.price, 25);
+    assert.equal(q.currency, "GBP");
+  });
+  await withFetch(url => {
+    if (url.includes("/quote?")) return { c: 500, t: Math.floor(Date.now() / 1000) - 60 };
+    if (url.includes("/stock/profile2?")) return { currency: "USD" };
+    throw new Error("unexpected request");
+  }, async () => {
+    const q = await fetch_price("CSPX.L", "synthetic-key");
+    assert.equal(q.price, 500);
+    assert.equal(q.currency, "USD");
+  });
+});
+
+test("refresh_prices caches FX rates per currency and European suffixes infer accurately", async () => {
+  let fxCalls = 0;
+  await withFetch(url => {
+    if (url.includes("/quote?")) return { c: 100, t: Math.floor(Date.now() / 1000) - 60 };
+    if (url.includes("/stock/profile2?")) return { currency: "USD" };
+    if (url.includes("frankfurter")) { fxCalls++; return { rates: { EUR: 0.9 } }; }
+    throw new Error("unexpected request");
+  }, async () => {
+    const p1 = { ...holding, isin: "US1" }, p2 = { ...holding, isin: "US2" };
+    const result = await refresh_prices([p1, p2], {}, { US1: "AAPL", US2: "MSFT" }, "synthetic-key", 0);
+    assert.equal(result.prices.US1.price, 90);
+    assert.equal(result.prices.US2.price, 90);
+    assert.equal(fxCalls, 1);
+  });
 });
 
 test("EUR exchange rates reject booleans, arrays, null and nonpositive/nonfinite values", async () => {

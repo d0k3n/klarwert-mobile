@@ -7,7 +7,7 @@ export function dt(s: string): Date {
 export function makeDf(rows: Array<Record<string, any>>): Row[] {
   return rows.map((r) => ({
     datetime: r.datetime instanceof Date ? r.datetime : dt(String(r.datetime ?? "2025-01-01")),
-    date: "",
+    date: r.date ?? "",
     category: r.category ?? "",
     type: r.type ?? "",
     tx_type: r.tx_type ?? "",
@@ -23,7 +23,7 @@ export function makeDf(rows: Array<Record<string, any>>): Row[] {
     original_amount: null,
     original_currency: r.original_currency ?? "",
     fx_rate: null,
-    description: "",
+    description: r.description ?? "",
     transaction_id: r.transaction_id ?? "",
     counterparty_name: "",
     counterparty_iban: "",

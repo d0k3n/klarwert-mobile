@@ -16,6 +16,9 @@ class MemoryAdapter implements StorageAdapter {
     if (this.fail?.(name)) throw new Error("quota exceeded");
     this.files.set(name, this.truncate?.(name) ? text.slice(0, 20) : text);
   }
+  async remove(name: string) {
+    this.files.delete(name);
+  }
 }
 test("detailed parser preserves raw unknown columns and duplicate provenance", () => {
   const parsed = parseCSVDetailed(csv(row("a"), row("a")));
@@ -161,4 +164,21 @@ test("failed initial migration preserves legacy originals and exposes no prepare
 });
 test("backup rejects finite inputs whose aggregate accounting overflows", () => {
   assert.throws(() => validatePortfolioState(portfolio(csv(row("a", 1e308), row("b", 1e308)))), /nonfinite/);
+});
+
+test("storage garbage-collects superseded generation files after commit", async () => {
+  const adapter = new MemoryAdapter();
+  const store = createRevisionStore(adapter, validatePortfolioState);
+  const a = portfolio(csv(row("a")));
+  const b = portfolio(csv(row("b"))); b.ledger.revision = "2";
+  const c = portfolio(csv(row("c"))); c.ledger.revision = "3";
+  await store.publish(a);
+  await store.publish(b);
+  await store.publish(c);
+  const generations = [...adapter.files.keys()].filter(k => k.startsWith("portfolio-generation-"));
+  assert.equal(generations.length, 2, "only active and previous generations should remain");
+  assert.equal((await store.load())?.ledger.revision, "3");
+  const recovered = await store.recoverPrevious();
+  assert.equal(recovered.ledger.revision, "4");
+  assert.equal(recovered.ledger.movements[0].movement_id, "tx:b");
 });

@@ -238,6 +238,7 @@ test("incremental API deduplicates IDs, blocks conflicts and exports a coherent 
   assert.match(text, /gross_proceeds/); assert.match(text, /result-sell/); assert.doesNotMatch(text,/result-buy/);
   assert.equal((await request("results?start=2025-02-30")).status,400);
   assert.equal((await request("results?revision=outdated")).status,409);
+  assert.equal((await request("automatic_projection?revision=outdated")).status,409);
 });
 
 test("backup restore atomically replaces complete state, preserves service key and recovers prior revision", async () => {

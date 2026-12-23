@@ -35,10 +35,16 @@ export interface LotMatch {
   sell_id: string;
   sell_key?: string;
   sell_datetime: string;
+  sell_date?: string;
   lot_datetime: string;
+  lot_date?: string;
   lot_key?: string;
   /** Disposal charges from the original short sale, when covered by a buy. */
   disposal_fees?: number;
+  /** Pure brokerage fee portion of disposal charges. */
+  disposal_fee?: number;
+  /** Pure transaction/disposal tax portion of disposal charges. */
+  disposal_tax?: number;
   shares: number;
   proceeds: number;
   cost_basis: number;
@@ -64,6 +70,7 @@ export interface OpenPosition {
 export interface ClosedPosition {
   isin: string;
   name: string;
+  asset_class?: string;
   total_realized_pl: number;
   closed_lots: number;
   total_shares_sold: number;
@@ -81,6 +88,7 @@ export interface Product {
   total_dividend_tax: number;
   total_dividends_net: number;
   total_fees: number;
+  total_trade_tax?: number;
   total_trades: number;
   yield_on_cost?: number | null;
 }
@@ -106,7 +114,10 @@ export interface RealizationEvent {
   date: string; datetime: string; kind: "sale" | "redemption" | "extinction" | "legacy_cover";
   isin: string; name: string; shares: number;
   gross_proceeds: number; gross_cost: number; acquisition_charges: number;
-  exit_charges: number; gross_result: number; net_result: number | null;
+  exit_charges: number;
+  acquisition_fees?: number; acquisition_taxes?: number;
+  exit_fees?: number; exit_taxes?: number;
+  gross_result: number | null; net_result: number | null;
   known_net_result: number; cost_quality: "known" | "unknown";
   unmatched_shares: number; lots: LotMatch[];
 }

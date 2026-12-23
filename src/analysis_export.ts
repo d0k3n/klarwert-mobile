@@ -19,7 +19,7 @@ export function resolveAnalysisPeriod(query: URLSearchParams, rows: Row[]): Anal
 
 /** Immutable snapshot input: no DOM or later API responses can change the export. */
 export function analysisCSV(analysis: ResultsAnalysis): string {
-  const columns = ["revision", "period_start", "period_end", "id", "transaction_id", "date", "datetime", "kind", "isin", "name", "shares", "gross_proceeds", "gross_cost", "acquisition_charges", "exit_charges", "gross_result", "net_result", "known_net_result", "cost_quality", "unmatched_shares"] as const;
+  const columns = ["revision", "period_start", "period_end", "id", "transaction_id", "date", "datetime", "kind", "isin", "name", "shares", "gross_proceeds", "gross_cost", "acquisition_charges", "acquisition_fees", "acquisition_taxes", "exit_charges", "exit_fees", "exit_taxes", "gross_result", "net_result", "known_net_result", "cost_quality", "unmatched_shares"] as const;
   const escape = (value: unknown) => {
     let text = value == null ? "" : String(value);
     // Spreadsheet formula injection protection applies to text, not signed numeric amounts.
@@ -27,8 +27,18 @@ export function analysisCSV(analysis: ResultsAnalysis): string {
     return '"' + text.replaceAll('"', '""') + '"';
   };
   return [columns.join(","), ...analysis.realizations.map(event => {
-    const record = { ...event, net_result: event.net_result == null ? null : roundTo(event.net_result, 2),
-      known_net_result: roundTo(event.known_net_result, 2), revision: analysis.revision, period_start: analysis.period.start, period_end: analysis.period.end };
+    const record = {
+      ...event,
+      acquisition_fees: event.acquisition_fees ?? null,
+      acquisition_taxes: event.acquisition_taxes ?? null,
+      exit_fees: event.exit_fees ?? null,
+      exit_taxes: event.exit_taxes ?? null,
+      net_result: event.net_result == null ? null : roundTo(event.net_result, 2),
+      known_net_result: roundTo(event.known_net_result, 2),
+      revision: analysis.revision,
+      period_start: analysis.period.start,
+      period_end: analysis.period.end,
+    };
     return columns.map(column => escape(record[column])).join(",");
   })].join("\r\n");
 }

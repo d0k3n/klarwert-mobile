@@ -121,7 +121,8 @@ test("redemption tax gain subtracts redemption expenses exactly once", () => {
     {datetime:"2025-02-01",tx_type:"TILG",symbol:"X",shares:10,amount:600,fee:2,tax:3}]);
   const result=run_engine(df),report=build_tax_report(df,result.lot_matches,2025);
   assert.equal(report.disposal_totals.proceeds,600);
-  assert.equal(report.disposal_totals.fees,5);
+  assert.equal(report.disposal_totals.fees,2);
+  assert.equal(report.disposal_totals.taxes,3);
   assert.equal(report.disposal_totals.gain,95);
   assert.equal(result.summary.total_realized_pl,95);
 });
@@ -164,10 +165,39 @@ test("cash settlement after warrant expiration contributes gross proceeds and ex
     {datetime:"2025-02-01",type:"WARRANT_EXERCISE",tx_type:"SELL",symbol:"X",shares:10},
     {datetime:"2025-02-02",tx_type:"TILG",symbol:"X",amount:600,fee:2,tax:3}]);
   const result=run_engine(df),report=build_tax_report(df,result.lot_matches,2025);
+  assert.equal(report.disposals.length,1);
   assert.equal(report.disposal_totals.proceeds,600);
   assert.equal(report.disposal_totals.cost_basis,500);
-  assert.equal(report.disposal_totals.fees,5);
+  assert.equal(report.disposal_totals.fees,2);
+  assert.equal(report.disposal_totals.taxes,3);
   assert.equal(report.disposal_totals.gain,95);
+});
+
+test("partial short sale does not double-count disposal fees in tax report", () => {
+  const df=makeDf([
+    {datetime:"2025-01-01",tx_type:"BUY",symbol:"S",shares:40,price:10,amount:-400,fee:-1,charges_signed:true},
+    {datetime:"2025-02-01",tx_type:"SELL",symbol:"S",shares:100,price:12,amount:1200,fee:-10,charges_signed:true},
+    {datetime:"2025-03-01",tx_type:"BUY",symbol:"S",shares:60,price:11,amount:-660,fee:-2,charges_signed:true},
+  ]);
+  const result=run_engine(df),report=build_tax_report(df,result.lot_matches,2025);
+  assert.equal(result.summary.total_realized_pl,127);
+  assert.equal(result.summary.reconciliation.difference,0);
+  assert.equal(report.disposal_totals.proceeds,1200);
+  assert.equal(report.disposal_totals.cost_basis,1063);
+  assert.equal(report.disposal_totals.fees,10);
+  assert.equal(report.disposal_totals.taxes,0);
+  assert.equal(report.disposal_totals.gain,127);
+});
+
+test("tax report uses statement calendar date for year-end cutoff consistency", () => {
+  const df=makeDf([
+    {datetime:"2025-06-01T10:00:00Z",date:"2025-06-01",tx_type:"BUY",symbol:"TZ",shares:10,price:100,amount:-1000},
+    {datetime:"2025-12-31T23:30:00Z",date:"2026-01-01",tx_type:"SELL",symbol:"TZ",shares:10,price:120,amount:1200},
+  ]);
+  const result=run_engine(df);
+  assert.equal(build_tax_report(df,result.lot_matches,2025).disposal_totals.gain,0);
+  assert.equal(build_tax_report(df,result.lot_matches,2026).disposal_totals.gain,200);
+  assert.equal(build_tax_report(df,result.lot_matches,2026).disposals[0].date,"2026-01-01");
 });
 
 test("tax preserves material quantities smaller than six decimals", () => {
@@ -195,4 +225,107 @@ test("lots linked by a FIFO disposal share the cumulative basis carry", () => {
   assert.equal(a.disposals[0].cost_basis,.67);
   assert.deepEqual(b.disposals.map((d:any)=>d.cost_basis),[.66,.67]);
   assert.equal(a.disposal_totals.cost_basis+b.disposal_totals.cost_basis,2);
+});
+
+test("CIRS classifies G01/G20/G30/G31 buckets and conserves cents across FIFO lots", () => {
+  const df = makeDf([
+    { datetime: "2026-01-01", date: "2026-01-01", tx_type: "BUY", asset_class: "STOCK", symbol: "S1", name: "Stock One", shares: 1, price: 100, amount: -100, fee: -1, charges_signed: true },
+    { datetime: "2026-01-02", date: "2026-01-02", tx_type: "BUY", asset_class: "STOCK", symbol: "S1", name: "Stock One", shares: 2, price: 100, amount: -200, fee: -1, charges_signed: true },
+    { datetime: "2026-02-01", date: "2026-02-01", tx_type: "SELL", asset_class: "STOCK", symbol: "S1", name: "Stock One", shares: 3, price: 110, amount: 330, fee: -1, tax: -0.04, charges_signed: true },
+    { datetime: "2026-01-05", date: "2026-01-05", tx_type: "BUY", asset_class: "FUND", symbol: "F1", name: "ETF One", shares: 2, price: 50, amount: -100 },
+    { datetime: "2026-03-01", date: "2026-03-01", tx_type: "SELL", asset_class: "FUND", symbol: "F1", name: "ETF One", shares: 2, price: 60, amount: 120 },
+    { datetime: "2026-01-10", date: "2026-01-10", tx_type: "BUY", asset_class: "DERIVATIVE", symbol: "D1", name: "CFD Oil", shares: 1, price: 200, amount: -200 },
+    { datetime: "2026-02-10", date: "2026-02-10", tx_type: "SELL", asset_class: "DERIVATIVE", symbol: "D1", name: "CFD Oil", shares: 1, price: 150, amount: 150 },
+    { datetime: "2026-01-15", date: "2026-01-15", tx_type: "BUY", asset_class: "DERIVATIVE", symbol: "W1", name: "Faktor Optionsschein auf Silver", description: "Faktor Optionsschein auf Silver", shares: 10, price: 10, amount: -100 },
+    { datetime: "2026-02-15", date: "2026-02-15", tx_type: "SELL", asset_class: "DERIVATIVE", symbol: "W1", name: "Faktor Optionsschein auf Silver", description: "Faktor Optionsschein auf Silver", shares: 10, price: 8, amount: 80 },
+  ]);
+  const res = run_engine(df);
+  const report = build_tax_report(df, res.lot_matches, 2026);
+  const byCode = new Map<string, any>(report.cirs.buckets.category_g.by_code.map((b: any) => [b.code, b]));
+  assert.deepEqual([...byCode.keys()], ["G01", "G20", "G30", "G31"]);
+  assert.equal(byCode.get("G01").quadro, "9.2A");
+  assert.equal(byCode.get("G20").quadro, "9.2A");
+  assert.equal(byCode.get("G30").quadro, "9.2B");
+  assert.equal(byCode.get("G31").quadro, "9.2B");
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const lotSum92a = round2(report.cirs.quadro_9_2a.reduce((s: number, l: any) => s + l.gain, 0));
+  const lotSum92b = round2(report.cirs.quadro_9_2b.reduce((s: number, l: any) => s + l.gain, 0));
+  assert.equal(round2(lotSum92a + lotSum92b), report.disposal_totals.gain);
+  assert.equal(report.cirs.buckets.category_g.net_balance, report.disposal_totals.gain);
+  assert.equal(round2(report.cirs.quadro_9_2a.filter((l: any) => l.code === "G01").reduce((s: number, l: any) => s + l.fees, 0)), 1);
+  assert.equal(round2(report.cirs.quadro_9_2a.filter((l: any) => l.code === "G01").reduce((s: number, l: any) => s + l.taxes, 0)), 0.04);
+  assert.equal(report.cirs.quadro_9_2a.filter((l: any) => l.code === "G01").length, 2);
+});
+
+test("CIRS computes holding days, <365d flag, and calendar-year exclusion rates", () => {
+  const df = makeDf([
+    { datetime: "2018-01-01", date: "2018-01-01", tx_type: "BUY", asset_class: "STOCK", symbol: "Y8", shares: 1, price: 100, amount: -100 },
+    { datetime: "2021-01-01", date: "2021-01-01", tx_type: "BUY", asset_class: "STOCK", symbol: "Y5", shares: 1, price: 100, amount: -100 },
+    { datetime: "2024-01-01", date: "2024-01-01", tx_type: "BUY", asset_class: "FUND", symbol: "Y2", shares: 1, price: 100, amount: -100 },
+    { datetime: "2025-10-01", date: "2025-10-01", tx_type: "BUY", asset_class: "STOCK", symbol: "ST", shares: 1, price: 100, amount: -100 },
+    { datetime: "2022-01-01", date: "2022-01-01", tx_type: "BUY", asset_class: "DERIVATIVE", symbol: "D3", shares: 1, price: 100, amount: -100 },
+    { datetime: "2026-01-01", date: "2026-01-01", tx_type: "SELL", asset_class: "STOCK", symbol: "Y8", shares: 1, price: 150, amount: 150 },
+    { datetime: "2026-01-01", date: "2026-01-01", tx_type: "SELL", asset_class: "STOCK", symbol: "Y5", shares: 1, price: 150, amount: 150 },
+    { datetime: "2026-01-01", date: "2026-01-01", tx_type: "SELL", asset_class: "FUND", symbol: "Y2", shares: 1, price: 150, amount: 150 },
+    { datetime: "2026-01-01", date: "2026-01-01", tx_type: "SELL", asset_class: "STOCK", symbol: "ST", shares: 1, price: 120, amount: 120 },
+    { datetime: "2026-01-01", date: "2026-01-01", tx_type: "SELL", asset_class: "DERIVATIVE", symbol: "D3", shares: 1, price: 150, amount: 150 },
+  ]);
+  const report = build_tax_report(df, run_engine(df).lot_matches, 2026);
+  const byIsin = new Map<string, any>(report.cirs.quadro_9_2a.map((l: any) => [l.isin, l]));
+  assert.equal(byIsin.get("Y8").exclusion_rate, 0.30);
+  assert.equal(byIsin.get("Y8").short_term, false);
+  assert.equal(byIsin.get("Y5").exclusion_rate, 0.20);
+  assert.equal(byIsin.get("Y2").exclusion_rate, 0.10);
+  assert.equal(byIsin.get("ST").short_term, true);
+  assert.equal(byIsin.get("ST").holding_days, 92);
+  assert.equal(byIsin.get("ST").exclusion_rate, 0);
+  assert.equal(report.cirs.quadro_9_2b_lots[0].exclusion_rate, 0);
+  assert.equal(report.cirs.buckets.category_g.short_term_securities.mandatory_englobamento_eligible, true);
+});
+
+test("CIRS enforces 5-year FIFO loss carryforward and ring-fences Cat. E excluding Saveback", () => {
+  const df = makeDf([
+    // 2020 loss of 100 -> expires after 2025, unavailable in 2026
+    { datetime: "2020-01-01", date: "2020-01-01", tx_type: "BUY", asset_class: "STOCK", symbol: "L20", shares: 1, price: 200, amount: -200 },
+    { datetime: "2020-02-01", date: "2020-02-01", tx_type: "SELL", asset_class: "STOCK", symbol: "L20", shares: 1, price: 100, amount: 100 },
+    // 2023 loss of 50 -> available in 2024..2028
+    { datetime: "2023-01-01", date: "2023-01-01", tx_type: "BUY", asset_class: "STOCK", symbol: "L23", shares: 1, price: 150, amount: -150 },
+    { datetime: "2023-02-01", date: "2023-02-01", tx_type: "SELL", asset_class: "STOCK", symbol: "L23", shares: 1, price: 100, amount: 100 },
+    // 2024 gain of 30 -> absorbs part of 2020 loss (FIFO)
+    { datetime: "2024-01-01", date: "2024-01-01", tx_type: "BUY", asset_class: "STOCK", symbol: "G24", shares: 1, price: 100, amount: -100 },
+    { datetime: "2024-02-01", date: "2024-02-01", tx_type: "SELL", asset_class: "STOCK", symbol: "G24", shares: 1, price: 130, amount: 130 },
+    // 2026 gain of 80 -> 2020 remainder (70) expired; only 2023 loss (50) usable
+    { datetime: "2026-01-01", date: "2026-01-01", tx_type: "BUY", asset_class: "STOCK", symbol: "G26", shares: 1, price: 100, amount: -100 },
+    { datetime: "2026-02-01", date: "2026-02-01", tx_type: "SELL", asset_class: "STOCK", symbol: "G26", shares: 1, price: 180, amount: 180 },
+    // 2026 Cat. E income & Saveback cashback
+    { datetime: "2026-03-01", date: "2026-03-01", tx_type: "DIVIDEND", asset_class: "STOCK", symbol: "G26", amount: 20, tax: -3, fee: 0, currency: "EUR" },
+    { datetime: "2026-03-02", date: "2026-03-02", tx_type: "INTEREST", amount: 10, tax: -2, fee: 0, currency: "EUR" },
+    { datetime: "2026-04-01", date: "2026-04-01", tx_type: "SAVEBACK", asset_class: "FUND", symbol: "ETF1", amount: 7.5 },
+    { datetime: "2026-04-01", date: "2026-04-01", tx_type: "BUY", asset_class: "FUND", symbol: "ETF1", shares: 0.1, price: 75, amount: -7.5 },
+    { datetime: "2026-05-01", date: "2026-05-01", tx_type: "SAVEBACK", asset_class: "FUND", symbol: "ETF2", amount: 5 },
+  ]);
+  const matches = run_engine(df).lot_matches;
+  const r2025 = build_tax_report(df, matches, 2025);
+  assert.equal(r2025.cirs.buckets.category_g.loss_carryforward.prior_losses_available, 120);
+  const r2026 = build_tax_report(df, matches, 2026);
+  const cf = r2026.cirs.buckets.category_g.loss_carryforward;
+  assert.equal(cf.prior_losses_available, 50);
+  assert.equal(cf.used_in_year, 50);
+  assert.equal(cf.net_after_carryforward_if_englobado, 30);
+  assert.equal(cf.remaining_carryforward_after_year, 0);
+  assert.equal(cf.requires_englobamento, true);
+  assert.equal(r2026.cirs.buckets.category_e.ring_fenced_from_category_g, true);
+  assert.equal(r2026.cirs.buckets.category_e.taxable_gross, 30);
+  assert.equal(r2026.cirs.buckets.category_e.taxable_wht, 5);
+  assert.equal(r2026.cirs.buckets.category_e.taxable_net, 25);
+  assert.deepEqual(r2026.cirs.buckets.non_taxable_rewards.saveback, {
+    gross: 12.5,
+    wht: 0,
+    fees: 0,
+    net: 12.5,
+    taxable: false,
+    basis_treatment: "paid_acquisition_cost",
+    matched_buys: 1,
+    unmatched_credits: 1,
+  });
 });

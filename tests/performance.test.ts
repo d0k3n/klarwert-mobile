@@ -105,3 +105,17 @@ test("performance aggregates raw cash, costs and market values before display ro
   assert.equal(perf.xirr_at_cost,0);
   assert.equal(perf.xirr_total,0);
 });
+
+test("compute_performance separates costAsOf from market asOf", () => {
+  const df = makeDf([
+    { datetime: "2025-01-01", tx_type: "DEPOSIT", amount: 1000 },
+    { datetime: "2025-01-01", tx_type: "BUY", symbol: "X", name: "X", asset_class: "STOCK", shares: 10, price: 100, amount: -1000 },
+  ]);
+  const result = run_engine(df);
+  const valuedPositions = result.open_positions.map(p => ({ ...p, market_value: 1100, market_value_raw: 1100 }));
+  const perf = compute_performance(df, result, { valuedPositions, asOf: dt("2026-01-01"), costAsOf: dt("2025-07-02") });
+  assert.equal(perf.cost_as_of, "2025-07-02T00:00:00.000Z");
+  assert.equal(perf.as_of, "2026-01-01T00:00:00.000Z");
+  assert.ok(perf.xirr_at_cost === 0);
+  assert.ok(perf.xirr_total !== null && Math.abs(perf.xirr_total - 0.1) < 1e-6);
+});

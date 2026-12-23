@@ -272,21 +272,77 @@ test("valuation overflow remains unknown and preserves finite aggregates", () =>
 });
 
 for (const crossYear of [false,true]) {
-  test(`cash-only redemption after extinction is represented in tax ledger (${crossYear ? "cross-year" : "same-year"})`, () => {
+  test(`WARRANT_EXERCISE pairs with T+1 TILG into a single disposal (${crossYear ? "cross-year" : "same-year"})`, () => {
     const df = makeDf([
       {datetime:dt("2025-01-01"),tx_type:"BUY",symbol:"K",shares:10,price:50,amount:-500},
-      {datetime:dt("2025-12-31"),tx_type:"SELL",type:"WARRANT_EXERCISE",symbol:"K",shares:10,price:0,amount:0},
-      {datetime:dt(crossYear ? "2026-01-01" : "2025-12-31T12:00:00"),tx_type:"TILG",symbol:"K",amount:600,fee:-2,tax:-3},
+      {datetime:dt("2025-12-31"),date:"2025-12-31",tx_type:"SELL",type:"WARRANT_EXERCISE",symbol:"K",shares:10,price:0,amount:0},
+      {datetime:dt(crossYear ? "2026-01-01" : "2025-12-31T12:00:00"),date:crossYear ? "2026-01-01" : "2025-12-31",tx_type:"TILG",symbol:"K",amount:600,fee:-2,tax:-3},
     ]);
     const result = run_engine(df);
     assert.equal(result.summary.total_realized_pl,95);
-    const year2025 = build_tax_report(df,result.lot_matches,2025).disposal_totals;
-    const year2026 = build_tax_report(df,result.lot_matches,2026).disposal_totals;
-    assert.equal(year2025.gain,crossYear ? -500 : 95);
-    assert.equal(year2026.gain,crossYear ? 595 : 0);
-    assert.equal(year2025.gain+year2026.gain,95);
+    assert.equal(result.realization_events!.length,1);
+    assert.equal(result.realization_events![0].gross_proceeds,600);
+    const year2025 = build_tax_report(df,result.lot_matches,2025);
+    const year2026 = build_tax_report(df,result.lot_matches,2026);
+    assert.equal(year2025.disposals.length,1);
+    assert.equal(year2025.disposal_totals.fees,2);
+    assert.equal(year2025.disposal_totals.taxes,3);
+    assert.equal(year2025.disposal_totals.gain,95);
+    assert.equal(year2026.disposals.length,0);
+    assert.equal(result.summary.reconciliation.difference,0);
   });
 }
+
+test("out-of-order TILG before WARRANT_EXERCISE pairs cleanly with known cost", () => {
+  const df = makeDf([
+    {datetime:dt("2026-01-10"),date:"2026-01-10",tx_type:"BUY",asset_class:"DERIVATIVE",symbol:"DE000T",shares:100,price:5,amount:-500,fee:-1,charges_signed:true},
+    {datetime:dt("2026-02-10T09:00:00Z"),date:"2026-02-10",tx_type:"TILG",asset_class:"DERIVATIVE",symbol:"DE000T",amount:100},
+    {datetime:dt("2026-02-10T10:00:00Z"),date:"2026-02-10",tx_type:"SELL",type:"WARRANT_EXERCISE",asset_class:"DERIVATIVE",symbol:"DE000T",shares:100},
+  ]);
+  const result = run_engine(df);
+  assert.equal(result.realization_events!.length,1);
+  assert.equal(result.realization_events![0].cost_quality,"known");
+  assert.equal(result.realization_events![0].net_result,-401);
+  assert.equal(result.summary.reconciliation.difference,0);
+});
+
+test("same-timestamp reverse-sorted SELL before BUY resolves deterministically", () => {
+  const df = makeDf([
+    {datetime:dt("2026-01-10T10:00:00Z"),date:"2026-01-10",tx_type:"SELL",symbol:"ISIN1",shares:10,price:12,amount:120},
+    {datetime:dt("2026-01-10T10:00:00Z"),date:"2026-01-10",tx_type:"BUY",symbol:"ISIN1",shares:10,price:10,amount:-100},
+  ]);
+  const result = run_engine(df);
+  assert.equal(result.realization_events!.length,1);
+  assert.equal(result.realization_events![0].cost_quality,"known");
+  assert.equal(result.realization_events![0].net_result,20);
+  assert.equal(result.open_positions.length,0);
+});
+
+test("sub-cent income rows reconcile with zero drift from raw totals", () => {
+  const df = makeDf([
+    {datetime:dt("2026-01-01"),tx_type:"INTEREST",amount:1.004},
+    {datetime:dt("2026-01-02"),tx_type:"DIVIDEND",symbol:"X",amount:1.004},
+    {datetime:dt("2026-01-03"),tx_type:"SAVEBACK",amount:1.004},
+    {datetime:dt("2026-01-04"),tx_type:"DEPOSIT",amount:10.004},
+    {datetime:dt("2026-01-05"),tx_type:"CARD",amount:-1.006},
+  ]);
+  assert.equal(run_engine(df).summary.reconciliation.difference,0);
+});
+
+test("card spending categorizes extended MCCs and blank-name refund descriptions", () => {
+  const df = makeDf([
+    {datetime:dt("2026-01-01"),tx_type:"CARD",name:"ISLA SANTAREM",mcc_code:"8220",amount:-100},
+    {datetime:dt("2026-01-02"),tx_type:"CARD",name:"MO",mcc_code:"5137",amount:-30},
+    {datetime:dt("2026-01-03"),tx_type:"CARD",name:"LEROY MERLIN",mcc_code:"5719",amount:-20},
+    {datetime:dt("2026-01-04"),tx_type:"CARD",name:"",description:"LEROY MERLIN SANTARE",mcc_code:"",amount:8},
+  ]);
+  const cards = compute_card_transactions(df, [{ pattern: "leroy merlin", category: "Home & Garden" }]);
+  assert.deepEqual(
+    cards.map(r => r.category),
+    ["Home & Garden", "Home & Garden", "Clothing", "Education"],
+  );
+  assert.equal(cards[0].name, "LEROY MERLIN SANTARE");
+});
 
 
 test("quantity epsilon never suppresses a material zero-price extinction", () => {
